@@ -1,0 +1,3 @@
+# Tuned for this machine: Intel Core i5-10210U (Comet Lake, AVX2)
+[build]
+rustflags = ["-C", "target-cpu=native"]
