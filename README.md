@@ -54,6 +54,7 @@ then press Enter to begin.
 
     cargo test --release -- --nocapture                    # AI vs AI on every map
     NF_SEEDS=6 cargo test --release attacker_win -- --nocapture
+    NF_ROUT=2 cargo test --release rout_behaviour -- --nocapture   # where broken squads run (NF_ROUT_DUMP=map index lists bad cases)
     NF_PREVIEW_DIR=/some/dir cargo test --release bake_previews   # terrain PPMs
 
 Source layout: `sim.rs` (combat model), `ai.rs`, `maps.rs` (the battles), `terrain.rs`,
