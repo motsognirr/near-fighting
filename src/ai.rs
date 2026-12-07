@@ -31,6 +31,7 @@ pub fn deploy(w: &mut World, side: Side) {
     let enemy_c = scen.zone_center(side.other());
     let own_c = scen.zone_center(side);
     let attack = scen.attacker == side;
+    let ai_side = w.ai_on[side.idx()];
     let mut rng = Rng::new(scen.seed ^ (side.idx() as u32 * 7919 + 17));
     let my_objs: Vec<(Vec2, u32)> = w.objs.iter().filter(|o| o.owner == Some(side) && scen.in_zone(side, o.p)).map(|o| (o.p, o.value)).collect();
     // weighted list of objective slots for defenders
@@ -146,6 +147,17 @@ pub fn deploy(w: &mut World, side: Side) {
         if !attack {
             u.order = Order { kind: OrderKind::Defend, at: enemy_c, unit: None };
             u.face_to = Some(enemy_c);
+            // fire discipline: let the attack come on, then open up at once
+            // (held only once the enemy has left his start line: see World::hold_fire).
+            // The player's own units fire as he orders.
+            let at = u.at_range.min(150.0);
+            u.ai.open_at = ai_side.then_some(match kind {
+                Kind::Veh => (200.0, 450.0),
+                Kind::Gun => (200.0, 400.0),
+                Kind::Mortar => (0.0, 0.0),
+                _ if u.sniper || u.soldiers.len() <= 3 => (250.0, at),
+                _ => (150.0, at),
+            });
             u.settled = false;
             // vehicles and a few rear squads form the reserve
             if kind == Kind::Veh || (kind == Kind::Inf && !support && n % 4 == 3) {
@@ -494,6 +506,11 @@ fn use_support(w: &mut World, side: Side, attack: bool) {
             if d < 50.0 {
                 val += if w.units[f].kind == Kind::Veh { 2.0 } else { 1.0 };
             }
+        }
+        // defenders keep their guns quiet until the attack has come on: then
+        // the defensive fire plan comes down on anyone off his start line
+        if !attack && (w.scen.in_zone(side.other(), p) || !w.units.iter().any(|u| u.side == side && u.ai.sprung)) {
+            continue;
         }
         let max_spread = w.support[si].iter().filter(|s| s.left > 0).map(|s| s.def.spread).fold(0.0, f32::max);
         let friendly_close = w.units.iter().any(|u| u.side == side && u.alive && u.pos.distance(p) < max_spread + 70.0);

@@ -196,6 +196,10 @@ pub struct AiMem {
     pub last_hold: f32,
     /// a vehicle bounding forward does not stop to shoot until this time
     pub bound_until: f32,
+    /// fire discipline: hold fire until enemy infantry / vehicles come this close
+    pub open_at: Option<(f32, f32)>,
+    /// fire discipline broken: this unit has opened fire
+    pub sprung: bool,
 }
 
 /// Where fire has come from lately: a shooter, or the burst of a shell.
@@ -1619,17 +1623,9 @@ impl World {
         }
         let u = &self.units[i];
         // order constraints
-        if u.order.kind == OrderKind::Ambush {
-            let near = u.tgt.map_or(false, |t| self.units[t].pos.distance(u.pos) < 60.0) || u.tgt_veh.map_or(false, |t| self.units[t].pos.distance(u.pos) < u.at_range.min(150.0));
-            if !near && u.supp < 20.0 {
-                return;
-            }
-            let at = u.order.at;
-            let u = &mut self.units[i];
-            u.order = Order { kind: OrderKind::Defend, at, unit: None };
-            let n = u.name();
-            let side = u.side;
-            self.msg(format!("{n} springs its ambush!"), Some(side), None);
+        let (tg, tv) = (u.tgt, u.tgt_veh);
+        if self.hold_fire(i, tg, tv, 20.0) {
+            return;
         }
         let u = &self.units[i];
         if u.order.kind == OrderKind::Sneak && u.moving && u.supp < 15.0 {
@@ -1941,6 +1937,81 @@ impl World {
         u.supp = (u.supp + amt * u.exp.supp()).min(120.0);
     }
 
+    /// Is this unit holding its fire (an ambush, or a defender's fire discipline)?
+    pub fn holding_fire(&self, i: usize) -> bool {
+        let u = &self.units[i];
+        u.order.kind == OrderKind::Ambush || (u.ai.open_at.is_some() && !u.ai.sprung)
+    }
+
+    /// Ranges at which a unit holding its fire opens up on infantry and on vehicles.
+    fn open_ranges(&self, i: usize) -> (f32, f32) {
+        let u = &self.units[i];
+        if let Some(r) = u.ai.open_at.filter(|_| !u.ai.sprung) {
+            return r;
+        }
+        match u.kind {
+            Kind::Veh => (120.0, 350.0),
+            Kind::Gun => (120.0, 300.0),
+            _ => (60.0, u.at_range.min(150.0)),
+        }
+    }
+
+    /// A unit holding its fire checks whether to open up. Returns true while it holds.
+    fn hold_fire(&mut self, i: usize, tgt: Option<usize>, tgt_veh: Option<usize>, supp_limit: f32) -> bool {
+        if !self.holding_fire(i) {
+            return false;
+        }
+        let (ri, rv) = self.open_ranges(i);
+        let pos = self.units[i].pos;
+        let disciplined = self.units[i].ai.open_at.is_some() && self.units[i].order.kind != OrderKind::Ambush;
+        // defenders let the attack come on: nobody gives his position away to
+        // men still on their start line, unless they are right on top of him
+        let close = |t: Option<usize>, r: f32| {
+            t.map_or(false, |t| {
+                let e = &self.units[t];
+                let d = e.pos.distance(pos);
+                d < r && (d < 60.0 || !disciplined || !self.scen.in_zone(e.side, e.pos))
+            })
+        };
+        let in_range = close(tgt, ri) || close(tgt_veh, rv);
+        if !in_range && self.units[i].supp < supp_limit {
+            return true;
+        }
+        self.open_fire(i, true);
+        false
+    }
+
+    /// Break fire discipline; neighbours holding their fire open up with it.
+    fn open_fire(&mut self, i: usize, announce: bool) {
+        let (pos, side) = (self.units[i].pos, self.units[i].side);
+        let u = &mut self.units[i];
+        u.ai.sprung = true;
+        let ambush = u.order.kind == OrderKind::Ambush;
+        if ambush {
+            u.order = Order { kind: OrderKind::Defend, at: u.order.at, unit: None };
+        }
+        if announce {
+            let n = self.units[i].name();
+            self.msg(if ambush { format!("{n} springs its ambush!") } else { format!("{n} opens fire!") }, Some(side), None);
+        }
+        // the computer's disciplined line opens up together; a player's
+        // ambushes stay his to spring
+        let near: Vec<usize> = (0..self.units.len())
+            .filter(|&j| {
+                let o = &self.units[j];
+                j != i && o.alive && o.side == side && o.pos.distance(pos) < 120.0 && o.ai.open_at.is_some() && !o.ai.sprung
+            })
+            .collect();
+        for j in near {
+            self.open_fire(j, false);
+        }
+    }
+
+    /// Is the fight already on near `p` (a friendly unit there has opened fire)?
+    pub fn fight_near(&self, side: Side, p: Vec2, r: f32) -> bool {
+        self.units.iter().any(|u| u.side == side && u.alive && u.ai.sprung && u.kind != Kind::Mortar && u.pos.distance(p) < r)
+    }
+
     /// Suppression that the men can place: they remember where it came from.
     pub fn add_supp_from(&mut self, j: usize, amt: f32, from: Vec2) {
         self.add_supp(j, amt);
@@ -2169,6 +2240,8 @@ impl World {
             self.units[i].mortar.as_mut().unwrap().cool = cool;
             return;
         }
+        // an ambush, or a defender's mortar that only fires into a fight already begun
+        let holding = self.holding_fire(i) || self.units[i].ai.open_at.is_some();
         let smoke_mode = order.kind == OrderKind::Smoke && m_smoke > 0 && m_smoke_left > 0;
         let aim: Option<Vec2> = if smoke_mode {
             Some(order.at)
@@ -2186,6 +2259,9 @@ impl World {
                 }
                 let d = e.pos.distance(pos);
                 if d < def.min || d > def.range {
+                    continue;
+                }
+                if holding && !self.fight_near(side, e.pos, 150.0) {
                     continue;
                 }
                 let mut sc = 1.0 / (d + 100.0);
@@ -2253,6 +2329,12 @@ impl World {
         if g.dead || crew < 2 || matches!(u.state, UState::Cowering | UState::Routing) || u.moving {
             return;
         }
+        let (tg, tv) = (u.tgt, u.tgt_veh);
+        if self.hold_fire(i, tg, tv, 20.0) {
+            return;
+        }
+        let u = &self.units[i];
+        let Some(g) = u.gun.as_ref() else { return };
         let pos = u.pos;
         let gun = g.gun;
         let heavy_mount = g.def.id == "flak36";
@@ -2495,15 +2577,9 @@ impl World {
         let pos = u.pos;
         let casemate = v.def.tt <= 0.0;
         let main_tgt = if v.apr > 0 && u.tgt_veh.is_some() { u.tgt_veh } else if v.her > 0 { u.tgt.or(u.tgt_veh) } else { u.tgt_veh };
-        let ambush_hold = u.order.kind == OrderKind::Ambush
-            && !main_tgt.map_or(false, |t| self.units[t].pos.distance(pos) < if self.units[t].kind == Kind::Veh { 350.0 } else { 120.0 })
-            && u.supp < 15.0;
-        if ambush_hold {
+        let (tg, tv) = (u.tgt, u.tgt_veh);
+        if self.hold_fire(i, tg, tv, 15.0) {
             return;
-        }
-        if u.order.kind == OrderKind::Ambush {
-            let at = u.order.at;
-            self.units[i].order = Order { kind: OrderKind::Defend, at, unit: None };
         }
         let u = &self.units[i];
         let v = u.veh.as_ref().unwrap();
@@ -3088,9 +3164,10 @@ impl World {
                         (s.pos, self.soldier_height(s).max(0.3), c, if e.kind == Kind::Gun { 300.0 } else { 230.0 })
                     }
                 };
+                let holding = e.order.kind == OrderKind::Ambush || (e.ai.open_at.is_some() && !e.ai.sprung);
                 match e.order.kind {
                     OrderKind::Sneak => conceal += 0.25,
-                    OrderKind::Ambush => conceal += 0.25,
+                    _ if holding => conceal += 0.25,
                     OrderKind::Defend => conceal += 0.1,
                     _ => {}
                 }
