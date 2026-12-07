@@ -287,7 +287,7 @@ pub fn think(w: &mut World, side: Side) {
         }
         // vehicles stop to shoot when they can actually hurt what they see
         let can_hurt = kind == Kind::Veh && u.tgt_veh.map_or(false, |tv| veh_can_hurt(w, i, tv));
-        if kind == Kind::Veh && moving && (can_hurt || near_veh_d < 300.0) && t > u.ai.hold_until {
+        if kind == Kind::Veh && moving && (can_hurt || near_veh_d < 300.0) && t > u.ai.hold_until && t > u.ai.bound_until {
             w.command(i, OrderKind::None, pos, None);
             w.units[i].ai.hold_until = t + 10.0;
             continue;
@@ -333,11 +333,26 @@ pub fn think(w: &mut World, side: Side) {
                     let want = if inf_front == f32::MAX { OBJ_R } else { (inf_front - lead).max(25.0).min(d) };
                     // outgunned at range: close in fast instead of trading shots
                     let outranged = u.tgt_veh.is_some() && !can_hurt && near_veh_d > 300.0;
-                    if !outranged && (can_hurt || near_veh_d < 300.0 || (u.tgt.is_some() && near_d < 250.0)) {
-                        w.units[i].ai.hold_until = t + 8.0;
+                    // a firefight from a halt that settles nothing: bound forward,
+                    // leading pinned infantry if need be
+                    let stalled = t - u.ai.engaged_since > 30.0 && t - u.ai.last_hold < 12.0;
+                    if !outranged && !stalled && (can_hurt || near_veh_d < 300.0 || (u.tgt.is_some() && near_d < 250.0)) {
+                        let a = &mut w.units[i].ai;
+                        if t - a.last_hold > 12.0 {
+                            a.engaged_since = t;
+                        }
+                        a.last_hold = t;
+                        a.hold_until = t + 8.0;
                         continue;
                     }
-                    if d > want + 25.0 || outranged {
+                    let want = if stalled { (want - 40.0).max(25.0).min(d) } else { want };
+                    if stalled {
+                        let a = &mut w.units[i].ai;
+                        a.engaged_since = t;
+                        a.last_hold = -100.0;
+                        a.bound_until = t + 15.0;
+                    }
+                    if d > want + 25.0 || outranged || (stalled && d > want) {
                         let step = (d - want).clamp(30.0, if outranged { 140.0 } else { 90.0 });
                         let goal = pos + (op - pos) / d * step.min(d);
                         let g = cover_spot(w, goal, 18.0, true);

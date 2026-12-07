@@ -191,6 +191,11 @@ pub struct AiMem {
     pub last_pos: Vec2,
     pub last_moved: f32,
     pub cover_next: f32,
+    /// when a vehicle began its current firefight from a halt
+    pub engaged_since: f32,
+    pub last_hold: f32,
+    /// a vehicle bounding forward does not stop to shoot until this time
+    pub bound_until: f32,
 }
 
 /// Where fire has come from lately: a shooter, or the burst of a shell.
