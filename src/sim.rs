@@ -467,6 +467,13 @@ pub struct World {
     pub cause: usize,
 }
 
+/// Fire suppresses by how close it comes, and the cone of fire spreads with
+/// range: well past a weapon's effective range, fewer rounds pass close to any
+/// one man. (A tripod MG keeps 87 % at 400 m, a bipod MG 64 %, a rifle 49 %.)
+fn supp_falloff(w: &Weapon, r: f32) -> f32 {
+    1.0 / (1.0 + (r / (w.eff * 1.5)).powi(2))
+}
+
 const TRAIL_STEP: f32 = 8.0;
 const TRAIL_MAX: usize = 64;
 
@@ -1840,7 +1847,7 @@ impl World {
         }
         let act = self.units[j].active_count().max(1) as f32;
         let near = if r < 60.0 { 1.3 } else { 1.0 };
-        let sup = w.supp * rounds as f32 * (1.0 - cover * 0.4) * near / (1.0 + 0.12 * act);
+        let sup = w.supp * rounds as f32 * (1.0 - cover * 0.4) * near * supp_falloff(w, r) / (1.0 + 0.12 * act);
         self.add_supp_from(j, sup, spos);
         // effects
         let heavy = matches!(w.class, WClass::Lmg | WClass::Hmg);
@@ -1906,7 +1913,7 @@ impl World {
             }
             let d = e.pos.distance(p);
             if d < 12.0 {
-                let sup = w.supp * rounds as f32 * 0.6 * (1.0 - d / 12.0);
+                let sup = w.supp * rounds as f32 * 0.6 * (1.0 - d / 12.0) * supp_falloff(w, r);
                 self.add_supp_from(j, sup, spos);
                 if let Some(k) = self.near_soldier(j, p, 6.0) {
                     let ti = self.map.idxc(self.units[j].soldiers[k].pos);
@@ -2689,7 +2696,7 @@ impl World {
             }
         }
         let act = self.units[j].active_count().max(1) as f32;
-        self.add_supp_from(j, w.supp * rounds as f32 * (1.0 - cover * 0.4) / (1.0 + 0.12 * act), from);
+        self.add_supp_from(j, w.supp * rounds as f32 * (1.0 - cover * 0.4) * supp_falloff(w, r) / (1.0 + 0.12 * act), from);
         let end = tpos + self.rng.disc(1.0 + r * 0.01);
         self.fx.push(Fx { k: FxK::Tracer { a: from, b: end, heavy: false }, age: 0.0, life: 0.3 });
         self.sounds.push((Snd::Mg, from));
