@@ -86,7 +86,7 @@ pub static SCENARIOS: &[Scenario] = &[
         ],
         zones: [&[Zone(0., 0., 26., 420.), Zone(0., 400., 560., 20.)], &[Zone(62., 0., 498., 372.)]],
         forces: [
-            &[F("g_rifle41", Regular, 6), F("g_pioneer", Veteran, 2), F("g_hmg41", Regular, 2), F("g_mortar", Regular, 2), F("g_pak36", Regular, 1), F("g_sniper", Veteran, 1), F("g_hq", Regular, 1)],
+            &[F("g_rifle41", Regular, 7), F("g_pioneer", Veteran, 2), F("g_hmg41", Regular, 2), F("g_mortar", Regular, 2), F("g_pak36", Regular, 1), F("g_sniper", Veteran, 1), F("g_hq", Regular, 1)],
             &[F("s_rifle41", Veteran, 4), F("s_rifle41", Regular, 2), F("s_maxim", Regular, 2), F("s_45mm", Regular, 1), F("s_lmortar", Regular, 1), F("s_sniper", Regular, 1), F("s_hq41", Veteran, 1)],
         ],
         support: [&[("mrs18", 1), ("nebel", 1), ("lefh18", 1)], &[]],
@@ -172,7 +172,7 @@ pub static SCENARIOS: &[Scenario] = &[
         ],
         zones: [&[Zone(0., 0., 70., 480.)], &[Zone(130., 0., 465., 480.)]],
         forces: [
-            &[F("pz3l", Veteran, 2), F("pz4g", Veteran, 2), F("stug3f", Veteran, 1), F("g_rifle42", Veteran, 6), F("g_pioneer", Veteran, 2), F("g_hmg", Regular, 2), F("g_mortar", Regular, 2), F("g_hq", Veteran, 1)],
+            &[F("pz3l", Veteran, 1), F("pz4g", Veteran, 2), F("stug3f", Veteran, 1), F("g_rifle42", Veteran, 6), F("g_pioneer", Veteran, 2), F("g_hmg", Regular, 2), F("g_mortar", Regular, 2), F("g_hq", Veteran, 1)],
             &[F("s_guards", Veteran, 4), F("s_smg", Veteran, 2), F("s_maxim", Regular, 2), F("s_ptrd", Regular, 2), F("s_45mm", Regular, 1), F("s_zis3", Regular, 1), F("s_mortar", Regular, 1), F("s_hq", Veteran, 1), F("t34_41", Green, 1)],
         ],
         support: [&[("stuka", 2), ("lefh18", 1)], &[("katyusha", 1), ("m30", 1)]],
@@ -286,7 +286,7 @@ pub static SCENARIOS: &[Scenario] = &[
         ],
         zones: [&[Zone(70., 0., 460., 330.)], &[Zone(640., 0., 80., 520.), Zone(150., 478., 570., 42.)]],
         forces: [
-            &[F("g_rifle44", Regular, 3), F("g_rifle44", Green, 2), F("g_hmg", Regular, 2), F("g_pak40", Regular, 1), F("g_schreck", Regular, 2), F("g_mortar", Regular, 1), F("g_hq", Regular, 1), F("stug3g", Regular, 2), F("pz4h", Regular, 1)],
+            &[F("g_rifle44", Regular, 3), F("g_rifle44", Green, 2), F("g_hmg", Regular, 2), F("g_pak40", Regular, 1), F("g_schreck", Regular, 1), F("g_mortar", Regular, 1), F("g_hq", Regular, 1), F("stug3g", Regular, 2), F("pz4h", Regular, 1)],
             &[F("s_rifle43", Regular, 5), F("s_smg", Veteran, 2), F("s_assault", Veteran, 1), F("s_maxim", Regular, 1), F("s_sniper", Veteran, 1), F("s_mortar", Regular, 2), F("s_hq", Regular, 1), F("t34_85", Regular, 3), F("su76m", Regular, 1), F("isu152", Regular, 1)],
         ],
         support: [&[("lefh18", 1)], &[("katyusha", 1), ("il2", 1), ("ml20", 1)]],
@@ -315,7 +315,7 @@ pub static SCENARIOS: &[Scenario] = &[
         ],
         zones: [&[Zone(0., 0., 350., 560.)], &[Zone(630., 0., 90., 560.)]],
         forces: [
-            &[F("g_rifle44", Regular, 4), F("g_volks", Green, 2), F("g_hmg", Regular, 2), F("g_schreck", Regular, 2), F("g_flak88", Regular, 1), F("g_pak40", Regular, 1), F("g_mortar", Regular, 1), F("g_hq", Veteran, 1), F("tiger2", Veteran, 1), F("hetzer", Regular, 1)],
+            &[F("g_rifle44", Regular, 4), F("g_volks", Regular, 2), F("g_hmg", Regular, 2), F("g_schreck", Regular, 2), F("g_flak88", Regular, 1), F("g_pak40", Regular, 1), F("g_mortar", Regular, 1), F("g_hq", Veteran, 1), F("tiger2", Veteran, 1), F("hetzer", Regular, 1)],
             &[F("s_guards45", Veteran, 5), F("s_assault", Veteran, 2), F("s_sg43", Regular, 1), F("s_mortar", Regular, 2), F("s_hq", Veteran, 1), F("t34_85", Veteran, 3), F("is2", Veteran, 2), F("isu152", Regular, 1)],
         ],
         support: [&[("lefh18", 1)], &[("barrage", 1), ("katyusha", 1), ("il2", 1)]],
@@ -344,7 +344,7 @@ pub static SCENARIOS: &[Scenario] = &[
         ],
         zones: [&[Zone(190., 180., 330., 300.), Zone(100., 280., 100., 95.)], &[Zone(0., 0., 520., 36.), Zone(90., 88., 125., 80.)]],
         forces: [
-            &[F("g_sturm45", Veteran, 2), F("g_volks", Green, 2), F("g_rifle44", Regular, 1), F("g_hmg", Regular, 1), F("g_schreck", Veteran, 2), F("g_flak88", Regular, 1), F("g_sniper", Veteran, 1), F("g_hq", Veteran, 1), F("stug3g", Veteran, 1)],
+            &[F("g_sturm45", Veteran, 2), F("g_volks", Regular, 2), F("g_rifle44", Regular, 1), F("g_hmg", Regular, 1), F("g_schreck", Veteran, 2), F("g_flak88", Regular, 1), F("g_sniper", Veteran, 1), F("g_hq", Veteran, 1), F("stug3g", Veteran, 1)],
             &[F("s_assault", Elite, 5), F("s_guards45", Veteran, 4), F("s_smg", Veteran, 2), F("s_maxim", Regular, 1), F("s_sniper", Veteran, 1), F("s_zis3", Regular, 1), F("s_hq", Veteran, 1), F("is2", Veteran, 3), F("isu152", Regular, 1), F("su76m", Regular, 1)],
         ],
         support: [&[], &[("ml20", 2), ("katyusha", 2)]],
