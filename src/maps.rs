@@ -228,8 +228,8 @@ pub static SCENARIOS: &[Scenario] = &[
         ],
         zones: [&[Zone(0., 0., 480., 600.), Zone(575., 160., 110., 95.)], &[Zone(800., 0., 100., 600.)]],
         forces: [
-            &[F("tiger1", Elite, 2), F("pz4h", Veteran, 3), F("stug3g", Veteran, 1), F("marder3", Regular, 1), F("g_pak40", Veteran, 1), F("g_pzgren", Veteran, 4), F("g_hmg", Veteran, 1), F("g_mortar", Regular, 1), F("g_hq", Veteran, 1)],
-            &[F("t34_43", Veteran, 7), F("t70", Regular, 3), F("su76m", Regular, 1), F("s_rifle43", Veteran, 4), F("s_smg", Regular, 2), F("s_ptrd", Regular, 1), F("s_maxim", Regular, 1), F("s_hq", Regular, 1)],
+            &[F("tiger1", Elite, 2), F("pz4h", Veteran, 2), F("stug3g", Veteran, 1), F("marder3", Regular, 1), F("g_pak40", Veteran, 1), F("g_pzgren", Veteran, 4), F("g_hmg", Veteran, 1), F("g_mortar", Regular, 1), F("g_hq", Veteran, 1)],
+            &[F("t34_43", Veteran, 8), F("t70", Regular, 4), F("su76m", Regular, 1), F("s_rifle43", Veteran, 6), F("s_smg", Regular, 2), F("s_ptrd", Regular, 1), F("s_maxim", Regular, 1), F("s_hq", Regular, 1)],
         ],
         support: [&[("nebel", 1), ("stuka", 1)], &[("katyusha", 1), ("il2", 2)]],
         build: build_prokhorovka,
@@ -286,7 +286,7 @@ pub static SCENARIOS: &[Scenario] = &[
         ],
         zones: [&[Zone(70., 0., 460., 330.)], &[Zone(640., 0., 80., 520.), Zone(150., 478., 570., 42.)]],
         forces: [
-            &[F("g_rifle44", Regular, 3), F("g_rifle44", Green, 2), F("g_hmg", Regular, 2), F("g_pak40", Regular, 1), F("g_schreck", Regular, 1), F("g_mortar", Regular, 1), F("g_hq", Regular, 1), F("stug3g", Regular, 2), F("pz4h", Regular, 1)],
+            &[F("g_rifle44", Regular, 3), F("g_rifle44", Green, 2), F("g_hmg", Regular, 2), F("g_pak40", Regular, 1), F("g_schreck", Regular, 2), F("g_mortar", Regular, 1), F("g_hq", Regular, 1), F("stug3g", Regular, 2), F("pz4h", Regular, 1)],
             &[F("s_rifle43", Regular, 5), F("s_smg", Veteran, 2), F("s_assault", Veteran, 1), F("s_maxim", Regular, 1), F("s_sniper", Veteran, 1), F("s_mortar", Regular, 2), F("s_hq", Regular, 1), F("t34_85", Regular, 3), F("su76m", Regular, 1), F("isu152", Regular, 1)],
         ],
         support: [&[("lefh18", 1)], &[("katyusha", 1), ("il2", 1), ("ml20", 1)]],
