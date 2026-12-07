@@ -316,7 +316,7 @@ pub static SCENARIOS: &[Scenario] = &[
         zones: [&[Zone(0., 0., 350., 560.)], &[Zone(630., 0., 90., 560.)]],
         forces: [
             &[F("g_rifle44", Regular, 4), F("g_volks", Regular, 2), F("g_hmg", Regular, 2), F("g_schreck", Regular, 2), F("g_flak88", Regular, 1), F("g_pak40", Regular, 1), F("g_mortar", Regular, 1), F("g_hq", Veteran, 1), F("tiger2", Veteran, 1), F("hetzer", Regular, 1)],
-            &[F("s_guards45", Veteran, 5), F("s_assault", Veteran, 2), F("s_sg43", Regular, 1), F("s_mortar", Regular, 2), F("s_hq", Veteran, 1), F("t34_85", Veteran, 3), F("is2", Veteran, 2), F("isu152", Regular, 1)],
+            &[F("s_guards45", Veteran, 5), F("s_assault", Veteran, 2), F("s_sg43", Regular, 1), F("s_mortar", Regular, 2), F("s_hq", Veteran, 1), F("t34_85", Veteran, 4), F("is2", Veteran, 3), F("isu152", Regular, 1)],
         ],
         support: [&[("lefh18", 1)], &[("barrage", 1), ("katyusha", 1), ("il2", 1)]],
         build: build_seelow,
