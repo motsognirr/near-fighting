@@ -1031,18 +1031,18 @@ impl World {
                 if k + 1 < trail.len() {
                     along += trail[k].distance(trail[k + 1]);
                 }
-                if along > 320.0 {
+                if along > 200.0 {
                     break;
                 }
                 let d = trail[k].distance(pos);
-                if (35.0..=220.0).contains(&d) {
+                if (25.0..=130.0).contains(&d) {
                     cands.push((trail[k], Some(k)));
                 }
             }
         }
         let base = ang_of(away);
         for a in [-75.0f32, -50.0, -25.0, 0.0, 25.0, 50.0, 75.0] {
-            for r in [60.0, 100.0, 150.0] {
+            for r in [30.0, 55.0, 85.0, 120.0] {
                 let q = self.map.clamp_in(pos + dir(base + a * DEG) * r + self.rng.disc(10.0));
                 cands.push((q, None));
             }
@@ -1057,7 +1057,8 @@ impl World {
             let dq = q - pos;
             let dist = dq.length().max(1.0);
             let dn = dq / dist;
-            let mut sc = 1.5 * dn.dot(away) + 0.4 * dn.dot(to_home) + 0.15 * (dist / 150.0).min(1.0);
+            // the nearest safe spot will do: broken men go to ground, they don't run to the rear edge
+            let mut sc = 1.5 * dn.dot(away) + 0.4 * dn.dot(to_home) - 0.3 * dist / 120.0;
             if tk.is_some() {
                 sc += 0.4 + 0.8 * dn.dot(away).max(0.0); // known ground, the more so leading away from the fire
             }
@@ -1089,8 +1090,8 @@ impl World {
                 }
             }
             let edge = q.x.min(q.y).min(self.map.wm - q.x).min(self.map.hm - q.y);
-            if edge < 15.0 {
-                sc -= 0.8;
+            if edge < 30.0 {
+                sc -= 1.2 * (1.0 - edge / 30.0);
             }
             if best.map_or(true, |b| sc > b.2) {
                 best = Some((q, tk, sc));
