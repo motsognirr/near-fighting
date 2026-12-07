@@ -289,3 +289,103 @@ fn rout_behaviour() {
     }
     report("ALL", &total);
 }
+
+/// Minute-by-minute trace of one battle (NF_TRACE=map index, NF_SEED=seed).
+#[test]
+fn trace_battle() {
+    let Ok(si) = std::env::var("NF_TRACE").map(|s| s.parse::<usize>().unwrap()) else { return };
+    let seed: u32 = std::env::var("NF_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(100);
+    let mut w = World::new(si, Side::De, seed, true);
+    w.begin_battle();
+    let mut next = 0.0;
+    let mut logged = 0;
+    while w.phase == Phase::Battle {
+        w.step();
+        w.sounds.clear();
+        w.decals.clear();
+        if w.time >= next {
+            next += 60.0;
+            println!("--- t={:.0}s", w.time);
+            for u in w.units.iter().filter(|u| u.alive && u.side == w.scen.attacker) {
+                let tgt = u.path.last().map(|p| format!("({:.0},{:.0})", p.x, p.y)).unwrap_or("-".into());
+                println!(
+                    "  {:<26} ({:>3.0},{:>3.0}) {:<11} order {:?}->({:.0},{:.0}) path {}/{} to {} supp {:.0} mor {:.0}",
+                    u.name(), u.pos.x, u.pos.y, u.state.name(), u.order.kind, u.order.at.x, u.order.at.y, u.path_i, u.path.len(), tgt, u.supp, u.morale
+                );
+                if u.kind == Kind::Veh {
+                    let side = u.side.idx();
+                    let seen: Vec<_> = (0..w.units.len()).filter(|&j| w.units[j].side != u.side && w.units[j].alive && w.seen[side][j]).collect();
+                    let nv = seen.iter().filter(|&&j| w.units[j].veh_alive()).map(|&j| w.units[j].pos.distance(u.pos)).fold(f32::MAX, f32::min);
+                    let ni = seen.iter().filter(|&&j| w.units[j].kind != Kind::Veh).map(|&j| w.units[j].pos.distance(u.pos)).fold(f32::MAX, f32::min);
+                    let front = w.units.iter().filter(|q| q.side == u.side && q.kind == Kind::Inf && q.effective()).map(|q| q.pos.x).fold(f32::MAX, f32::min);
+                    println!("      tgt {:?} tgt_veh {:?} hold_until {:.0} nearest seen veh {:.0} inf {:.0} | westmost effective own inf x {:.0}", u.tgt, u.tgt_veh, u.ai.hold_until, nv, ni, front);
+                }
+            }
+        }
+        while logged < w.log.len() {
+            let m = &w.log[logged];
+            if std::env::var("NF_LOG").is_ok() {
+                println!("  {:>5.0} {}", m.t, m.text);
+            }
+            logged += 1;
+        }
+    }
+    let r = w.result.as_ref().unwrap();
+    println!("winner {:?} ({}) at {:.0}s", r.winner, r.reason, w.time);
+}
+
+/// How fast does the attacker get forward? (NF_PROGRESS=seeds, NF_MAP=index to limit)
+#[test]
+fn attack_progress() {
+    let Ok(n) = std::env::var("NF_PROGRESS").map(|s| s.parse::<u32>().unwrap_or(4)) else { return };
+    let only: Option<usize> = std::env::var("NF_MAP").ok().and_then(|s| s.parse().ok());
+    for (si, sc) in SCENARIOS.iter().enumerate() {
+        if only.map_or(false, |o| o != si) {
+            continue;
+        }
+        let mins = [2usize, 4, 6, 8, 10];
+        let mut dist = [0.0f32; 5];
+        let mut rout = [0.0f32; 5];
+        let mut veh = [0.0f32; 5];
+        let mut wins = 0;
+        for seed in 0..n {
+            let mut w = World::new(si, Side::De, 100 + seed * 7919, true);
+            w.begin_battle();
+            let start: Vec<_> = w.units.iter().map(|u| u.pos).collect();
+            let mut mi = 0;
+            let (mut routing_steps, mut inf_steps) = (0u32, 0u32);
+            while w.phase == Phase::Battle {
+                w.step();
+                w.sounds.clear();
+                w.decals.clear();
+                for u in w.units.iter().filter(|u| u.alive && u.side == sc.attacker && u.kind == Kind::Inf && !u.captured) {
+                    inf_steps += 1;
+                    routing_steps += (u.state == UState::Routing) as u32;
+                }
+                if mi < mins.len() && w.time >= mins[mi] as f32 * 60.0 {
+                    let goals: Vec<_> = w.objs.iter().filter(|o| o.owner != Some(sc.attacker)).map(|o| o.p).collect();
+                    let inf: Vec<f32> = w.units.iter().filter(|u| u.alive && u.side == sc.attacker && u.kind == Kind::Inf && !u.captured)
+                        .map(|u| goals.iter().map(|g| g.distance(u.pos)).fold(0.0f32, |a, b| if a == 0.0 { b } else { a.min(b) })).collect();
+                    dist[mi] += inf.iter().sum::<f32>() / inf.len().max(1) as f32;
+                    rout[mi] += routing_steps as f32 / inf_steps.max(1) as f32;
+                    let vs: Vec<f32> = w.units.iter().filter(|u| u.side == sc.attacker && u.kind == Kind::Veh).map(|u| u.pos.distance(start[u.id])).collect();
+                    veh[mi] += vs.iter().sum::<f32>() / vs.len().max(1) as f32;
+                    mi += 1;
+                }
+            }
+            // battles that ended early keep their last values
+            while mi < mins.len() {
+                dist[mi] += dist[mi - 1] / (seed + 1) as f32;
+                rout[mi] += rout[mi - 1] / (seed + 1) as f32;
+                veh[mi] += veh[mi - 1] / (seed + 1) as f32;
+                mi += 1;
+            }
+            if w.result.as_ref().and_then(|r| r.winner) == Some(sc.attacker) {
+                wins += 1;
+            }
+        }
+        let f = n as f32;
+        let fmt = |a: &[f32; 5], k: f32| a.iter().map(|x| format!("{:>4.0}", x / f * k)).collect::<Vec<_>>().join(" ");
+        println!("{:<30} wins {}/{} | inf m to objective @2,4,6,8,10min {} | % time routing {} | tanks moved m {}", sc.name, wins, n, fmt(&dist, 1.0), fmt(&rout, 100.0), fmt(&veh, 1.0));
+    }
+}
