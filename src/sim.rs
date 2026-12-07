@@ -3158,10 +3158,19 @@ impl World {
                         if s.posture == Posture::Prone {
                             c += 0.2;
                         }
-                        if e.kind == Kind::Gun {
-                            c = c * 0.9 + 0.1;
+                        let gun = e.gun.as_ref().map_or(false, |g| !g.dead);
+                        if gun && (t - e.last_fired < 5.0 || was) {
+                            // a quiet, dug-in gun is hard to pick out; firing, its flash
+                            // and dust show the gun itself at the 1.2 m it fires from,
+                            // and once found, men keep their eyes on it
+                            let c = self.map.conceal[self.map.idxc(e.pos)] * 0.9 + 0.1;
+                            (e.pos, 1.0, c, 300.0)
+                        } else {
+                            if gun {
+                                c = c * 0.9 + 0.1;
+                            }
+                            (s.pos, self.soldier_height(s).max(0.3), c, if gun { 300.0 } else { 230.0 })
                         }
-                        (s.pos, self.soldier_height(s).max(0.3), c, if e.kind == Kind::Gun { 300.0 } else { 230.0 })
                     }
                 };
                 let holding = e.order.kind == OrderKind::Ambush || (e.ai.open_at.is_some() && !e.ai.sprung);
