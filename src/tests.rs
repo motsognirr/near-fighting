@@ -316,6 +316,9 @@ fn trace_battle() {
                     "  {:<26} ({:>3.0},{:>3.0}) {:<11} order {:?}->({:.0},{:.0}) path {}/{} to {} supp {:.0} mor {:.0}",
                     u.name(), u.pos.x, u.pos.y, u.state.name(), u.order.kind, u.order.at.x, u.order.at.y, u.path_i, u.path.len(), tgt, u.supp, u.morale
                 );
+                if u.state == UState::Routing && std::env::var("NF_THREATS").is_ok() {
+                    println!("      fire from {:?}", u.threats.iter().map(|t| (t.p.x as i32, t.p.y as i32, t.w as i32)).collect::<Vec<_>>());
+                }
                 if u.kind == Kind::Gun {
                     let other = u.side.other().idx();
                     let g = u.gun.as_ref().unwrap();

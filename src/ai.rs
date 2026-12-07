@@ -32,7 +32,9 @@ pub fn deploy(w: &mut World, side: Side) {
     let own_c = scen.zone_center(side);
     let attack = scen.attacker == side;
     let ai_side = w.ai_on[side.idx()];
-    let mut rng = Rng::new(scen.seed ^ (side.idx() as u32 * 7919 + 17));
+    // a fresh layout every battle: from the battle's own seed, not the map's
+    let salt = (w.rng.next() * 4.0e9) as u32;
+    let mut rng = Rng::new(scen.seed ^ salt ^ (side.idx() as u32 * 7919 + 17));
     let my_objs: Vec<(Vec2, u32)> = w.objs.iter().filter(|o| o.owner == Some(side) && scen.in_zone(side, o.p)).map(|o| (o.p, o.value)).collect();
     // weighted list of objective slots for defenders
     let mut slots: Vec<Vec2> = Vec::new();
