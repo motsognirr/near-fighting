@@ -56,8 +56,12 @@ fn bake_previews() {
 #[test]
 fn attacker_win_rates() {
     let Ok(n) = std::env::var("NF_SEEDS").map(|s| s.parse::<u32>().unwrap_or(5)) else { return };
+    let only: Option<usize> = std::env::var("NF_MAP").ok().and_then(|s| s.parse().ok());
     let mut total = 0;
     for (si, sc) in SCENARIOS.iter().enumerate() {
+        if only.map_or(false, |o| o != si) {
+            continue;
+        }
         let mut wins = 0;
         let mut secs = 0.0;
         for seed in 0..n {
@@ -304,14 +308,19 @@ fn trace_battle() {
         w.sounds.clear();
         w.decals.clear();
         if w.time >= next {
-            next += 60.0;
+            next += std::env::var("NF_EVERY").ok().and_then(|s| s.parse().ok()).unwrap_or(60.0);
             println!("--- t={:.0}s", w.time);
-            for u in w.units.iter().filter(|u| u.alive && u.side == w.scen.attacker) {
+            for u in w.units.iter().filter(|u| u.alive && (u.side == w.scen.attacker || std::env::var("NF_ALL").is_ok())) {
                 let tgt = u.path.last().map(|p| format!("({:.0},{:.0})", p.x, p.y)).unwrap_or("-".into());
                 println!(
                     "  {:<26} ({:>3.0},{:>3.0}) {:<11} order {:?}->({:.0},{:.0}) path {}/{} to {} supp {:.0} mor {:.0}",
                     u.name(), u.pos.x, u.pos.y, u.state.name(), u.order.kind, u.order.at.x, u.order.at.y, u.path_i, u.path.len(), tgt, u.supp, u.morale
                 );
+                if u.kind == Kind::Gun {
+                    let other = u.side.other().idx();
+                    let g = u.gun.as_ref().unwrap();
+                    println!("      crew {} seen by enemy {} gun dead {} apr {} her {} reload {:.1}", u.active_count(), w.seen[other][u.id], g.dead, g.apr, g.her, g.reload);
+                }
                 if u.kind == Kind::Veh {
                     let side = u.side.idx();
                     let seen: Vec<_> = (0..w.units.len()).filter(|&j| w.units[j].side != u.side && w.units[j].alive && w.seen[side][j]).collect();
