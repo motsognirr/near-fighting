@@ -1028,7 +1028,7 @@ impl Game {
             let hover = r.contains(m);
             let alive = u.alive && !matches!(u.state, UState::Surrendered | UState::Destroyed);
             draw_rectangle(r.x, r.y, r.w, r.h, if sel { Color::from_rgba(70, 64, 40, 240) } else if hover { Color::from_rgba(48, 52, 42, 240) } else { Color::from_rgba(34, 37, 32, 230) });
-            draw_rectangle(r.x, r.y, 4.0, r.h, if alive { state_color(u.state) } else { Color::from_rgba(70, 70, 66, 255) });
+            draw_rectangle(r.x, r.y, 4.0, r.h, if alive { state_color(u) } else { Color::from_rgba(70, 70, 66, 255) });
             let tc = if alive { c_text() } else { Color::from_rgba(110, 110, 100, 255) };
             let name = u.name();
             text(&name, r.x + 12.0, r.y + 15.0, 14, tc, self.b());
@@ -1036,7 +1036,7 @@ impl Game {
                 if u.state == UState::Surrendered { "Captured".to_string() } else { "Lost".to_string() }
             } else if u.kind == Kind::Veh {
                 let v = u.veh.as_ref().unwrap();
-                let mut s = u.state.name().to_string();
+                let mut s = u.state_name().to_string();
                 if v.immobile {
                     s += " · immobile";
                 }
@@ -1045,7 +1045,7 @@ impl Game {
                 }
                 s
             } else {
-                format!("{} · {}/{}", u.state.name(), u.active_count(), u.soldiers.len())
+                format!("{} · {}/{}", u.state_name(), u.active_count(), u.soldiers.len())
             };
             text(&status, r.x + 12.0, r.y + 29.0, 12, if alive { c_dim() } else { tc }, self.f());
             // strength pips
@@ -1105,7 +1105,7 @@ impl Game {
         };
         text(&sub, r.x + 12.0, r.y + 40.0, 13, c_dim(), self.f());
         let order = if u.order.kind == OrderKind::None { "Idle".to_string() } else { u.order.kind.name().to_string() };
-        text(&format!("{}  ·  order: {}", u.state.name(), order), r.x + 12.0, r.y + 57.0, 13, state_color(u.state), self.f());
+        text(&format!("{}  ·  order: {}", u.state_name(), order), r.x + 12.0, r.y + 57.0, 13, state_color(u), self.f());
         // morale / suppression bars
         let bx = r.x + r.w - 170.0;
         let bars = [("Morale", u.morale / 100.0, c_good()), ("Suppression", u.supp / 100.0, c_bad())];

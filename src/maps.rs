@@ -115,7 +115,7 @@ pub static SCENARIOS: &[Scenario] = &[
         zones: [&[Zone(0., 0., 90., 460.)], &[Zone(250., 0., 390., 460.)]],
         forces: [
             &[F("pz3h", Veteran, 2), F("pz4f1", Veteran, 1), F("pz2f", Regular, 1), F("sdkfz251", Regular, 1), F("g_rifle41", Veteran, 5), F("g_hmg41", Regular, 1), F("g_mortar", Regular, 1), F("g_hq", Veteran, 1)],
-            &[F("s_rifle41", Veteran, 5), F("s_ptrd", Veteran, 4), F("s_maxim", Regular, 2), F("s_45mm", Regular, 1), F("s_hq41", Veteran, 1)],
+            &[F("s_rifle41", Veteran, 5), F("s_ptrd", Regular, 3), F("s_maxim", Regular, 2), F("s_45mm", Regular, 1), F("s_hq41", Veteran, 1)],
         ],
         support: [&[("lefh18", 2)], &[("m30", 1)]],
         build: build_dubosekovo,
@@ -344,7 +344,7 @@ pub static SCENARIOS: &[Scenario] = &[
         ],
         zones: [&[Zone(190., 180., 330., 300.), Zone(100., 280., 100., 95.)], &[Zone(0., 0., 520., 36.), Zone(90., 88., 125., 80.)]],
         forces: [
-            &[F("g_sturm45", Veteran, 2), F("g_volks", Regular, 2), F("g_rifle44", Regular, 1), F("g_hmg", Regular, 1), F("g_schreck", Veteran, 2), F("g_flak88", Regular, 1), F("g_sniper", Veteran, 1), F("g_hq", Veteran, 1), F("stug3g", Veteran, 1)],
+            &[F("g_sturm45", Veteran, 2), F("g_volks", Regular, 2), F("g_rifle44", Regular, 2), F("g_hmg", Regular, 1), F("g_schreck", Veteran, 2), F("g_flak88", Regular, 1), F("g_sniper", Veteran, 1), F("g_hq", Veteran, 1), F("stug3g", Veteran, 1)],
             &[F("s_assault", Elite, 5), F("s_guards45", Veteran, 4), F("s_smg", Veteran, 2), F("s_maxim", Regular, 1), F("s_sniper", Veteran, 1), F("s_zis3", Regular, 1), F("s_hq", Veteran, 1), F("is2", Veteran, 3), F("isu152", Regular, 1), F("su76m", Regular, 1)],
         ],
         support: [&[], &[("ml20", 2), ("katyusha", 2)]],

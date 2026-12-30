@@ -751,7 +751,7 @@ pub fn draw_world(w: &World, art: &Art, cam: &Cam, o: &DrawOpts) {
         let c = cam.w2s(u.pos);
         let own = u.side == o.player;
         let txt = if own { u.name() } else { u.type_name.to_string() };
-        let st = state_color(u.state);
+        let st = state_color(u);
         let y = c.y - if u.kind == Kind::Veh { u.veh.as_ref().unwrap().def.len * 0.5 * z + 12.0 } else { 14.0f32.max(z * 3.0) };
         let tw = measure(&txt, o.font, 13);
         let bx = c.x - tw * 0.5 - 6.0;
@@ -761,8 +761,11 @@ pub fn draw_world(w: &World, art: &Art, cam: &Cam, o: &DrawOpts) {
     }
 }
 
-pub fn state_color(s: UState) -> Color {
-    match s {
+pub fn state_color(u: &Unit) -> Color {
+    if u.falling_back() {
+        return Color::from_rgba(240, 150, 60, 255);
+    }
+    match u.state {
         UState::Ready | UState::Moving => Color::from_rgba(120, 200, 110, 255),
         UState::Suppressed => Color::from_rgba(230, 210, 90, 255),
         UState::Pinned => Color::from_rgba(240, 150, 60, 255),
