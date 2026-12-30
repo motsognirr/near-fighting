@@ -691,7 +691,7 @@ fn realism() {
         "tanks: crippled gun, seen by the enemy, not pulling back",
         "tanks: moving away with the rear to a gun that can pierce it",
         "tanks: hit hard (pinned or worse) and sitting still",
-        "tanks: outmatched by a seen tank and sitting still",
+        "tanks: halted in plain view of a tank that outguns them",
     ];
     type Tally = [[f32; 2]; NAMES.len()];
     let maps: Vec<usize> = (0..SCENARIOS.len()).filter(|&si| only.map_or(true, |o| o == si)).collect();
@@ -804,7 +804,8 @@ fn realism() {
                                         let d = e.pos.distance(u.pos);
                                         e.side != u.side && e.veh_alive() && w.seen[u.side.idx()][j]
                                             && e.veh.as_ref().unwrap().gun.map_or(false, |g| g.pen_at(d) > me.f)
-                                            && v.gun.map_or(true, |g| g.pen_at(d) < e.veh.as_ref().unwrap().def.arm.f * 0.85)
+                                            && !crate::ai::veh_can_hurt(&w, i, j)
+                                            && w.map.los(e.pos, e.obs_height(), u.pos, v.def.hgt * 0.7, &w.smoke).0 >= 0.12
                                     });
                                     if over {
                                         hit(12, step.length() < 0.1);
@@ -833,7 +834,7 @@ fn realism() {
     }
 }
 
-/// Vehicles that have a route but get nowhere: who, for how long, and what is in the way (NF_STUCK=seeds).
+/// Vehicles that have a route but get nowhere, standing or milling about: who, for how long, and what is in the way (NF_STUCK=seeds).
 #[test]
 fn stuck_vehicles() {
     let Ok(n) = std::env::var("NF_STUCK").map(|s| s.parse::<u32>().unwrap_or(4)) else { return };
@@ -844,6 +845,7 @@ fn stuck_vehicles() {
                     let mut w = World::new(si, Side::De, 500 + seed * 7919, true);
                     w.begin_battle();
                     let mut at: Vec<(macroquad::math::Vec2, f32)> = Vec::new();
+                    let mut leg: Vec<(macroquad::math::Vec2, f32)> = Vec::new();
                     while w.phase == Phase::Battle {
                         w.step();
                         w.sounds.clear();
@@ -852,8 +854,16 @@ fn stuck_vehicles() {
                             let u = &w.units[i];
                             if i >= at.len() {
                                 at.push((u.pos, w.time));
+                                leg.push((u.order.at, w.time));
                             }
                             let Some(v) = u.veh.as_ref() else { continue };
+                            // one and the same order, going on for minutes over a short distance
+                            if !u.alive || !u.order.kind.is_move() || v.immobile || u.order.at != leg[i].0 || u.order.at.distance(u.pos) > 60.0 {
+                                leg[i] = (u.order.at, w.time);
+                            } else if w.time - leg[i].1 >= 150.0 {
+                                println!("map {} seed {seed} t {:.0} {} {:?} milling about for 150 s, {:.0} m from its goal", si + 1, w.time, u.name(), u.order.kind, u.order.at.distance(u.pos));
+                                leg[i].1 = w.time;
+                            }
                             let going = u.alive && u.order.kind.is_move() && (u.path_pending || u.path_i < u.path.len()) && !v.immobile && v.shaken <= 0.0;
                             if !going || u.pos.distance(at[i].0) > 2.0 {
                                 at[i] = (u.pos, w.time);

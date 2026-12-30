@@ -158,6 +158,8 @@ pub struct VehState {
     pub stuck: f32,
     /// where the last shell to strike the armour came from, and when
     pub hit_from: Option<(Vec2, f32)>,
+    /// times it has had to go round a friend on its present order
+    pub detours: u8,
 }
 
 pub struct GunState {
@@ -683,7 +685,7 @@ impl World {
                 shaken: 0.0,
                 range_tgt: None,
                 range_bonus: 0.0,
-                stuck: 0.0, hit_from: None,
+                stuck: 0.0, hit_from: None, detours: 0,
             });
         } else {
             let t = team(id).unwrap_or_else(|| panic!("team {id}"));
@@ -862,6 +864,9 @@ impl World {
                 u.area = None;
                 u.face_to = None;
                 u.gone_to_ground = false;
+                if let Some(v) = &mut u.veh {
+                    v.detours = 0;
+                }
                 self.path_q.push_back(i);
             }
             OrderKind::Fire => {
@@ -1052,7 +1057,38 @@ impl World {
         } else {
             (u.order.at, None)
         };
-        let res = direct.or_else(|| self.pf.find(&self.map, from, to, class));
+        let res = direct.or_else(|| {
+            if class != MoveClass::Veh {
+                return self.pf.find(&self.map, from, to, class);
+            }
+            // plan round friends standing nearby; if they close the
+            // only way, plan as if they were not there
+            let len = self.units[i].veh.as_ref().map_or(6.0, |v| v.def.len);
+            let mut shut: Vec<usize> = Vec::new();
+            for o in &self.units {
+                let Some(ov) = o.veh.as_ref().filter(|v| o.id != i && !v.dead && !o.moving && !o.order.kind.is_move()) else { continue };
+                if o.side != self.units[i].side || o.pos.distance(from) > 100.0 {
+                    continue;
+                }
+                let r = (len + ov.def.len) * 0.45 + 1.0;
+                let n = (r / TS).ceil() as i32;
+                for dy in -n..=n {
+                    for dx in -n..=n {
+                        let q = o.pos + vec2(dx as f32, dy as f32) * TS;
+                        let k = self.map.idxc(q);
+                        if self.map.inside(q) && self.map.veh_ok[k] && self.map.center(k).distance(o.pos) < r {
+                            self.map.veh_ok[k] = false;
+                            shut.push(k);
+                        }
+                    }
+                }
+            }
+            let round = self.pf.find(&self.map, from, to, class);
+            for &k in &shut {
+                self.map.veh_ok[k] = true;
+            }
+            if round.is_none() && !shut.is_empty() { self.pf.find(&self.map, from, to, class) } else { round }
+        });
         let side = self.units[i].side;
         let name = self.units[i].name();
         let u = &mut self.units[i];
@@ -3022,7 +3058,9 @@ impl World {
         let pos = u.pos;
         let left = u.path.len() - u.path_i;
         let tgt = u.path[u.path_i];
-        if left == 1 && self.units[j].pos.distance(tgt) < room {
+        let tried = u.veh.as_ref().unwrap().detours;
+        // his spot is ours, or there is no way past: stop here
+        if (left == 1 && self.units[j].pos.distance(tgt) < room) || tried >= 5 {
             let u = &mut self.units[i];
             u.order = Order::none();
             u.path.clear();
@@ -3053,9 +3091,12 @@ impl World {
                 break;
             }
         }
+        // a friend who is staying put is planned round; one on the move is sidestepped
+        let parked = !self.units[j].order.kind.is_move();
         let u = &mut self.units[i];
+        u.veh.as_mut().unwrap().detours = tried + 1;
         match way {
-            Some(q) if left < 6 => u.path.insert(u.path_i, q),
+            Some(q) if left < 6 && !(parked && tried % 2 == 0) => u.path.insert(u.path_i, q),
             _ => {
                 u.path_pending = true;
                 self.path_q.push_back(i);

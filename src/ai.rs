@@ -194,14 +194,39 @@ pub fn deploy(w: &mut World, side: Side) {
     }
 }
 
-/// Can vehicle i's gun penetrate target t's frontal armour at the current range?
-fn veh_can_hurt(w: &World, i: usize, t: usize) -> bool {
+/// Can vehicle i's gun pierce target t from where it stands? What counts is
+/// the plate t is showing: a Tiger's side is no help to a crew facing its front.
+pub fn veh_can_hurt(w: &World, i: usize, t: usize) -> bool {
     let Some(g) = w.units[i].veh.as_ref().and_then(|v| v.gun) else { return false };
-    let d = w.units[i].pos.distance(w.units[t].pos);
+    let to = w.units[i].pos - w.units[t].pos;
+    let pen = g.pen_at(to.length());
     match &w.units[t].veh {
-        Some(tv) => g.pen_at(d) >= tv.def.arm.f * 0.85 || g.pen_at(d) >= tv.def.arm.s * 1.1 && d < 500.0,
+        Some(tv) => {
+            let arm = tv.def.arm;
+            let off = ang_diff(tv.hull, ang_of(to)).abs();
+            pen >= arm.f * 0.85 || (off > 50.0 * DEG && pen >= arm.s) || (off > 130.0 * DEG && pen >= arm.r)
+        }
         None => true,
     }
+}
+
+/// Seen enemy tanks that have a clear view of vehicle i, can knock it out and
+/// cannot be hurt in return, nearest first.
+pub fn outgunners(w: &World, i: usize) -> Vec<usize> {
+    let u = &w.units[i];
+    let Some(v) = u.veh.as_ref() else { return Vec::new() };
+    let mut out: Vec<usize> = seen_enemies(w, u.side)
+        .into_iter()
+        .filter(|&e| {
+            let o = &w.units[e];
+            let gun = o.veh.as_ref().filter(|ov| !ov.dead && !ov.gun_dmg).and_then(|ov| ov.gun);
+            gun.map_or(false, |g| g.pen_at(o.pos.distance(u.pos)) > v.def.arm.f)
+                && !veh_can_hurt(w, i, e)
+                && w.map.los(o.pos, o.obs_height(), u.pos, v.def.hgt * 0.7, &w.smoke).0 >= 0.12
+        })
+        .collect();
+    out.sort_by(|&a, &b| w.units[a].pos.distance(u.pos).total_cmp(&w.units[b].pos.distance(u.pos)));
+    out
 }
 
 fn seen_enemies(w: &World, side: Side) -> Vec<usize> {
@@ -210,9 +235,10 @@ fn seen_enemies(w: &World, side: Side) -> Vec<usize> {
 
 /// A tank in trouble backs away, front to the enemy, to ground he cannot see:
 /// one with its gun wrecked or half its crew gone for good, one that has been
-/// hit hard or faces a tank it cannot hurt until things settle. An attacker
-/// that is merely outgunned closes in instead. Returns true while pulling back.
-fn pull_back(w: &mut World, i: usize, attack: bool) -> bool {
+/// hit hard or faces a tank it cannot hurt until things settle. A tank already
+/// on the move past a stronger one keeps going unless it is hit. Returns true
+/// while pulling back.
+fn pull_back(w: &mut World, i: usize) -> bool {
     let t = w.time;
     let u = &w.units[i];
     let (pos, side) = (u.pos, u.side);
@@ -235,12 +261,14 @@ fn pull_back(w: &mut World, i: usize, attack: bool) -> bool {
             g.map_or(false, |g| g.pen_at(o.pos.distance(pos)) > v.def.arm.f)
         })
         .min_by(|&a, &b| w.units[a].pos.distance(pos).total_cmp(&w.units[b].pos.distance(pos)));
-    let outmatched = danger.map_or(false, |e| w.units[e].kind == Kind::Veh && !veh_can_hurt(w, i, e)) && (!attack || hit.is_some());
+    let stronger = outgunners(w, i);
+    let halted = !u.order.kind.is_move();
+    let outmatched = !stronger.is_empty() && (halted || hit.is_some());
     if !crippled && (!(hurt || outmatched) || t < u.fallback_next) {
         return false;
     }
     // everyone to get out of sight of, the worst first
-    let mut src: Vec<Vec2> = hit.map(|h| h.0).into_iter().chain(danger.map(|e| w.units[e].pos)).collect();
+    let mut src: Vec<Vec2> = hit.map(|h| h.0).into_iter().chain(danger.map(|e| w.units[e].pos)).chain(stronger.iter().map(|&e| w.units[e].pos)).collect();
     if crippled {
         let mut near: Vec<Vec2> = seen_enemies(w, side).into_iter().filter(|&e| w.units[e].effective()).map(|e| w.units[e].pos).collect();
         near.sort_by(|a, b| a.distance(pos).total_cmp(&b.distance(pos)));
@@ -258,8 +286,12 @@ fn pull_back(w: &mut World, i: usize, attack: bool) -> bool {
     }
     let away = src.iter().fold(Vec2::ZERO, |s, f| s + (pos - *f).normalize_or_zero() / f.distance(pos).max(30.0)).normalize_or_zero();
     let mut best: Option<(Vec2, f32)> = None;
-    for _ in 0..40 {
-        let r = w.rng.range(15.0, 110.0);
+    for n in 0..60 {
+        // near cover first; further off only if there is none
+        if n >= 40 && best.is_some() {
+            break;
+        }
+        let r = if n < 40 { w.rng.range(15.0, 110.0) } else { w.rng.range(80.0, 220.0) };
         let q = w.map.clamp_in(pos + rotate(away, w.rng.range(-1.2, 1.2)) * r);
         if !w.map.veh_ok[w.map.idxc(q)] {
             continue;
@@ -277,7 +309,7 @@ fn pull_back(w: &mut World, i: usize, attack: bool) -> bool {
     w.command(i, OrderKind::Reverse, q, None);
     let u = &mut w.units[i];
     u.ai.hold_until = t + q.distance(pos) / rev + 12.0;
-    u.fallback_next = t + 90.0;
+    u.fallback_next = t + if crippled || hurt { 90.0 } else { 45.0 };
     true
 }
 
@@ -364,7 +396,8 @@ pub fn think(w: &mut World, side: Side) {
         if t < u.ai.next || matches!(u.state, UState::Routing | UState::Surrendered) || (u.state == UState::Cowering && u.kind != Kind::Veh) {
             continue;
         }
-        let jitter = w.rng.range(3.0, 6.0);
+        // tank crews watch for armour and act on it faster than squads do
+        let jitter = if u.kind == Kind::Veh { w.rng.range(1.5, 3.0) } else { w.rng.range(3.0, 6.0) };
         w.units[i].ai.next = t + jitter;
         let u = &w.units[i];
         let pos = u.pos;
@@ -397,7 +430,7 @@ pub fn think(w: &mut World, side: Side) {
         if kind == Kind::Mortar || kind == Kind::Gun {
             continue; // static fire support
         }
-        if kind == Kind::Veh && pull_back(w, i, attack) {
+        if kind == Kind::Veh && pull_back(w, i) {
             continue;
         }
         if w.units[i].state == UState::Cowering {
@@ -424,7 +457,7 @@ pub fn think(w: &mut World, side: Side) {
         let u = &w.units[i];
         // vehicles stop to shoot when they can actually hurt what they see
         let can_hurt = kind == Kind::Veh && u.tgt_veh.map_or(false, |tv| veh_can_hurt(w, i, tv));
-        if kind == Kind::Veh && moving && (can_hurt || (near_veh_d < 300.0 && u.tgt_veh.is_none())) && t > u.ai.hold_until && t > u.ai.bound_until {
+        if kind == Kind::Veh && moving && (can_hurt || (near_veh_d < 300.0 && u.tgt_veh.is_none())) && outgunners(w, i).is_empty() && t > u.ai.hold_until && t > u.ai.bound_until {
             w.command(i, OrderKind::None, pos, None);
             w.units[i].ai.hold_until = t + 10.0;
             continue;
@@ -471,8 +504,9 @@ pub fn think(w: &mut World, side: Side) {
                     let want = if inf_front == f32::MAX { OBJ_R } else { (inf_front - lead).max(25.0).min(d) };
                     // outgunned: no trading shots at a front that cannot be
                     // pierced, but close in fast and round to his flank
-                    let outranged = u.tgt_veh.is_some() && !can_hurt;
-                    let flank = u.tgt_veh.filter(|_| outranged).map(|e| {
+                    let foe = outgunners(w, i).first().copied().or(u.tgt_veh.filter(|_| !can_hurt));
+                    let outranged = foe.is_some();
+                    let flank = foe.map(|e| {
                         let q = &w.units[e];
                         let side = dir(q.facing + 90.0 * DEG);
                         q.pos + side * if side.dot(pos - q.pos) >= 0.0 { 90.0 } else { -90.0 }
