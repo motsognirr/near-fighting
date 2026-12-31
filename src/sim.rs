@@ -156,6 +156,10 @@ pub struct VehState {
     pub range_tgt: Option<usize>,
     pub range_bonus: f32,
     pub stuck: f32,
+    /// where the last shell to strike the armour came from, and when
+    pub hit_from: Option<(Vec2, f32)>,
+    /// times it has had to go round a friend on its present order
+    pub detours: u8,
 }
 
 pub struct GunState {
@@ -191,6 +195,23 @@ pub struct AiMem {
     pub last_pos: Vec2,
     pub last_moved: f32,
     pub cover_next: f32,
+    /// when a vehicle began its current firefight from a halt
+    pub engaged_since: f32,
+    pub last_hold: f32,
+    /// a vehicle bounding forward does not stop to shoot until this time
+    pub bound_until: f32,
+    /// fire discipline: hold fire until enemy infantry / vehicles come this close
+    pub open_at: Option<(f32, f32)>,
+    /// fire discipline broken: this unit has opened fire
+    pub sprung: bool,
+}
+
+/// Where fire has come from lately: a shooter, or the burst of a shell.
+#[derive(Clone, Copy)]
+pub struct Threat {
+    pub p: Vec2,
+    pub w: f32,
+    pub t: f32,
 }
 
 pub struct Unit {
@@ -220,6 +241,23 @@ pub struct Unit {
     pub area_t: f32,
     pub last_fired: f32,
     pub rout_t: f32,
+    /// last time a routing unit set off on a new leg
+    pub rout_leg_t: f32,
+    /// a Routing unit whose nerve has gone. When false it is only falling back
+    /// out of fire it could not stand, and is itself again once it reaches cover.
+    pub broken: bool,
+    /// when the fire last called for the state the unit is in (or a worse one)
+    pub state_t: f32,
+    /// how long the unit has cowered, counting time under the heaviest fire for more
+    pub ordeal: f32,
+    /// no falling back again before this time
+    pub fallback_next: f32,
+    /// pinned on the way somewhere: the men stay down until the fire lifts
+    /// or they are ordered on, and do not pop up between bursts
+    pub gone_to_ground: bool,
+    /// breadcrumbs of the ground this unit has crossed, oldest first
+    pub trail: Vec<Vec2>,
+    pub threats: Vec<Threat>,
     pub lead: bool,
     pub sniper: bool,
     pub max_range: f32,
@@ -249,6 +287,13 @@ impl Unit {
     }
     pub fn effective(&self) -> bool {
         self.alive && !matches!(self.state, UState::Routing | UState::Surrendered | UState::Destroyed)
+    }
+    /// Pulling back out of fire it could not stand, but still in hand.
+    pub fn falling_back(&self) -> bool {
+        self.state == UState::Routing && !self.broken
+    }
+    pub fn state_name(&self) -> &'static str {
+        if self.falling_back() { "Falling back" } else { self.state.name() }
     }
     pub fn name(&self) -> String {
         match self.kind {
@@ -445,6 +490,62 @@ pub struct World {
     pub cause: usize,
 }
 
+/// Fire suppresses by how close it comes, and the cone of fire spreads with
+/// range: well past a weapon's effective range, fewer rounds pass close to any
+/// one man. (A tripod MG keeps 87 % at 400 m, a bipod MG 64 %, a rifle 49 %.)
+fn supp_falloff(w: &Weapon, r: f32) -> f32 {
+    1.0 / (1.0 + (r / (w.eff * 1.5)).powi(2))
+}
+
+const TRAIL_STEP: f32 = 8.0;
+const TRAIL_MAX: usize = 64;
+
+/// Stress at which men come under fire, are pinned, and cower.
+const STRESS: [f32; 4] = [0.0, 34.0, 60.0, 82.0];
+/// Going to ground is instant, getting up is not: seconds a unit stays in each
+/// of those states after the fire last called for it...
+const STAY_DOWN: [f32; 4] = [0.0, 5.0, 6.0, 6.0];
+/// ...and how far the stress must have eased below the threshold by then.
+const CALM: f32 = 8.0;
+/// Seconds men cower before they pull back to somewhere better: on open
+/// ground, and in a trench. Under the heaviest fire the seconds count for more.
+const FALL_BACK_OPEN: f32 = 8.0;
+const FALL_BACK_DUG_IN: f32 = 38.0;
+const HEAVY: f32 = 6.0;
+/// A squad that has fallen back or rallied gets its breath back before the
+/// computer sends it forward again.
+const REORGANISE: f32 = 25.0;
+
+/// Seconds for suppression in the open to fade to about a third.
+const SUPP_FADE: f32 = 9.0;
+
+const FIRE_STATES: [UState; 4] = [UState::Ready, UState::Suppressed, UState::Pinned, UState::Cowering];
+
+fn fire_level(s: UState) -> usize {
+    FIRE_STATES.iter().position(|&f| f == s).unwrap_or(0)
+}
+
+/// How hard the fire presses on a unit: 0 not at all, 1 under fire, 2 pinned,
+/// 3 cowering. It rises at once but eases only after a pause, so men do not
+/// bob up and down with every burst. `since` is when the fire last called for
+/// the level the unit is at.
+fn settle_level(cur: usize, stress: f32, t: f32, since: &mut f32) -> usize {
+    let want = STRESS.iter().rposition(|&s| stress > s).unwrap_or(0);
+    if want >= cur {
+        *since = t;
+        return want;
+    }
+    // the fire has slackened: once it has stayed that way a while, the men
+    // come up as far as it now allows
+    let eased = STRESS.iter().rposition(|&s| stress > s - CALM).unwrap_or(0).min(cur);
+    if eased < cur && t - *since >= STAY_DOWN[cur] {
+        *since = t;
+        eased
+    } else {
+        cur
+    }
+}
+
 fn terror(e: Exp) -> f32 {
     match e {
         Exp::Green => 9.0,
@@ -584,7 +685,7 @@ impl World {
                 shaken: 0.0,
                 range_tgt: None,
                 range_bonus: 0.0,
-                stuck: 0.0,
+                stuck: 0.0, hit_from: None, detours: 0,
             });
         } else {
             let t = team(id).unwrap_or_else(|| panic!("team {id}"));
@@ -696,6 +797,14 @@ impl World {
             area_t: 0.0,
             last_fired: -100.0,
             rout_t: 0.0,
+            rout_leg_t: -100.0,
+            broken: false,
+            state_t: 0.0,
+            ordeal: 0.0,
+            fallback_next: 0.0,
+            gone_to_ground: false,
+            trail: Vec::new(),
+            threats: Vec::new(),
             lead,
             sniper,
             max_range,
@@ -754,6 +863,10 @@ impl World {
                 u.path_pending = true;
                 u.area = None;
                 u.face_to = None;
+                u.gone_to_ground = false;
+                if let Some(v) = &mut u.veh {
+                    v.detours = 0;
+                }
                 self.path_q.push_back(i);
             }
             OrderKind::Fire => {
@@ -834,6 +947,8 @@ impl World {
         self.phase = Phase::Battle;
         // nobody fires on the same tick: stagger first shots over a few seconds
         for u in &mut self.units {
+            u.trail.clear();
+            u.trail.push(u.pos);
             for s in &mut u.soldiers {
                 s.cool = self.rng.range(0.5, 4.0);
             }
@@ -928,8 +1043,52 @@ impl World {
             }
         };
         let from = u.pos;
-        let to = if u.state == UState::Routing { self.rally_point(i) } else { u.order.at };
-        let res = self.pf.find(&self.map, from, to, class);
+        let (to, direct) = if u.state == UState::Routing {
+            match self.rally_point(i) {
+                Some(r) => r,
+                None => {
+                    let u = &mut self.units[i];
+                    u.path_pending = false;
+                    u.path.clear();
+                    u.path_i = 0;
+                    return;
+                }
+            }
+        } else {
+            (u.order.at, None)
+        };
+        let res = direct.or_else(|| {
+            if class != MoveClass::Veh {
+                return self.pf.find(&self.map, from, to, class);
+            }
+            // plan round friends standing nearby; if they close the
+            // only way, plan as if they were not there
+            let len = self.units[i].veh.as_ref().map_or(6.0, |v| v.def.len);
+            let mut shut: Vec<usize> = Vec::new();
+            for o in &self.units {
+                let Some(ov) = o.veh.as_ref().filter(|v| o.id != i && !v.dead && !o.moving && !o.order.kind.is_move()) else { continue };
+                if o.side != self.units[i].side || o.pos.distance(from) > 100.0 {
+                    continue;
+                }
+                let r = (len + ov.def.len) * 0.45 + 1.0;
+                let n = (r / TS).ceil() as i32;
+                for dy in -n..=n {
+                    for dx in -n..=n {
+                        let q = o.pos + vec2(dx as f32, dy as f32) * TS;
+                        let k = self.map.idxc(q);
+                        if self.map.inside(q) && self.map.veh_ok[k] && self.map.center(k).distance(o.pos) < r {
+                            self.map.veh_ok[k] = false;
+                            shut.push(k);
+                        }
+                    }
+                }
+            }
+            let round = self.pf.find(&self.map, from, to, class);
+            for &k in &shut {
+                self.map.veh_ok[k] = true;
+            }
+            if round.is_none() && !shut.is_empty() { self.pf.find(&self.map, from, to, class) } else { round }
+        });
         let side = self.units[i].side;
         let name = self.units[i].name();
         let u = &mut self.units[i];
@@ -938,7 +1097,6 @@ impl World {
             Some(p) => {
                 u.path = p;
                 u.path_i = 0;
-                u.ai.last_moved = self.time;
             }
             None => {
                 u.path.clear();
@@ -952,28 +1110,161 @@ impl World {
         }
     }
 
-    pub fn rally_point(&mut self, i: usize) -> Vec2 {
-        let (pos, side) = (self.units[i].pos, self.units[i].side);
-        let home = self.scen.zone_center(side);
-        let enemy = self.scen.zone_center(side.other());
-        let away = (pos - enemy).normalize_or_zero();
-        let to_home = (home - pos).normalize_or_zero();
-        let d = (away + to_home * 1.5).normalize_or_zero();
-        // best covered spot 60-150 m back
-        let mut best = (self.map.clamp_in(pos + d * 120.0), -1.0f32);
-        for _ in 0..30 {
-            let q = self.map.clamp_in(pos + d * self.rng.range(60.0, 150.0) + self.rng.disc(50.0));
+    /// Where a broken unit runs to. Men who break get away from the fire, back
+    /// over ground they know, into cover, out of the shooters' sight and in
+    /// among friends. They do not run at the enemy: when every way out leads
+    /// there they stay down instead. Returns the destination and, when it lies
+    /// back along the unit's own trail, that trail as the path.
+    pub fn rally_point(&mut self, i: usize) -> Option<(Vec2, Option<Vec<Vec2>>)> {
+        let t = self.time;
+        let (pos, side, trail) = {
+            let u = &self.units[i];
+            (u.pos, u.side, u.trail.clone())
+        };
+        let si = side.idx();
+        // where the fire came from, heaviest first
+        let mut src: Vec<(Vec2, f32)> = self.units[i]
+            .threats
+            .iter()
+            .map(|th| (th.p, th.w * 0.5f32.powf((t - th.t) / 15.0)))
+            .filter(|s| s.1 > 0.5)
+            .collect();
+        let enemies: Vec<Vec2> = (0..self.units.len())
+            .filter(|&j| {
+                let e = &self.units[j];
+                e.side != side && e.alive && !e.captured
+            })
+            .filter_map(|j| self.last_seen[si][j].filter(|ls| t - ls.1 < 60.0).map(|ls| ls.0))
+            .collect();
+        if src.is_empty() {
+            src = enemies.iter().filter(|e| e.distance(pos) < 300.0).map(|e| (*e, 1.0)).collect();
+        }
+        src.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let to_home = (self.scen.zone_center(side) - pos).normalize_or_zero();
+        let mut away = Vec2::ZERO;
+        for (p, w) in &src {
+            away += (pos - *p).normalize_or_zero() * *w / p.distance(pos).max(30.0);
+        }
+        let away = if away.length() > 1e-4 { away.normalize() } else { to_home };
+
+        // candidates: back along our own trail, and a fan away from the fire
+        let mut cands: Vec<(Vec2, Option<usize>)> = Vec::new();
+        if let Some(&last) = trail.last() {
+            let mut along = pos.distance(last);
+            for k in (0..trail.len()).rev() {
+                if k + 1 < trail.len() {
+                    along += trail[k].distance(trail[k + 1]);
+                }
+                if along > 200.0 {
+                    break;
+                }
+                let d = trail[k].distance(pos);
+                if (25.0..=130.0).contains(&d) {
+                    cands.push((trail[k], Some(k)));
+                }
+            }
+        }
+        let base = ang_of(away);
+        for a in [-75.0f32, -50.0, -25.0, 0.0, 25.0, 50.0, 75.0] {
+            for r in [30.0, 55.0, 85.0, 120.0] {
+                let q = self.map.clamp_in(pos + dir(base + a * DEG) * r + self.rng.disc(10.0));
+                cands.push((q, None));
+            }
+        }
+
+        let mut best: Option<(Vec2, Option<usize>, f32)> = None;
+        for (q, tk) in cands {
             let k = self.map.idxc(q);
             if self.map.t[k].info().inf <= 0.0 {
                 continue;
             }
+            let dq = q - pos;
+            let dist = dq.length().max(1.0);
+            let dn = dq / dist;
+            // the nearest safe spot will do: broken men go to ground, they don't run to the rear edge
+            let mut sc = 1.5 * dn.dot(away) + 0.4 * dn.dot(to_home) - 0.3 * dist / 120.0;
+            if tk.is_some() {
+                sc += 0.4 + 0.8 * dn.dot(away).max(0.0); // known ground, the more so leading away from the fire
+            }
+            sc += self.map.cover[k] + self.map.conceal[k] * 0.4;
+            // out of the shooters' sight
+            let looked = src.len().min(3);
+            if looked > 0 {
+                let hidden = src.iter().take(3).filter(|(p, _)| self.map.los(*p, 1.6, q, 1.0, &self.smoke).0 < 0.15).count();
+                sc += 1.2 * hidden as f32 / looked as f32;
+            }
+            if self.crowded(i, q, 10.0) {
+                sc -= 0.8;
+            }
+            // friends, and better still an officer
+            let mut friends = 0.0f32;
+            for o in &self.units {
+                if o.side == side && o.id != i && o.effective() && o.pos.distance(q) < 40.0 {
+                    friends = friends.max(if o.lead { 0.6 } else { 0.4 });
+                }
+            }
+            sc += friends;
+            // never towards the enemy, nor past him
+            for e in enemies.iter().chain(src.iter().map(|s| &s.0)) {
+                let before = e.distance(pos);
+                let after = e.distance(q);
+                if after < 60.0 && after < before {
+                    sc -= 1.0 + 2.0 * (1.0 - after / 60.0);
+                }
+                let tt = ((*e - pos).dot(dq) / (dist * dist)).clamp(0.0, 1.0);
+                if before > 30.0 && (pos + dq * tt).distance(*e) < 30.0 {
+                    sc -= 1.0;
+                }
+            }
             let edge = q.x.min(q.y).min(self.map.wm - q.x).min(self.map.hm - q.y);
-            let sc = self.map.cover[k] * 2.0 + self.map.conceal[k] + if edge < 15.0 { -1.0 } else { 0.0 };
-            if sc > best.1 {
-                best = (q, sc);
+            if edge < 30.0 {
+                sc -= 1.2 * (1.0 - edge / 30.0);
+            }
+            if best.map_or(true, |b| sc > b.2) {
+                best = Some((q, tk, sc));
             }
         }
-        best.0
+        let (q, tk, sc) = best?;
+        if sc < -0.3 {
+            return None; // nowhere to go: stay down
+        }
+        // back the way we came, step for step, if we are still on our trail
+        let path = tk.filter(|_| trail.last().map_or(false, |l| l.distance(pos) < 12.0)).map(|k| trail[k..].iter().rev().copied().collect());
+        Some((q, path))
+    }
+
+    /// Is another friendly squad at `p`, or on its way there?
+    pub fn crowded(&self, i: usize, p: Vec2, r: f32) -> bool {
+        let side = self.units[i].side;
+        self.units.iter().any(|o| {
+            o.id != i && o.side == side && o.alive && o.kind != Kind::Veh && o.state != UState::Surrendered && o.path.last().map_or(o.pos, |e| *e).distance(p) < r
+        })
+    }
+
+    /// Is another vehicle at `p`, or on its way there?
+    pub fn parked(&self, i: usize, p: Vec2, r: f32) -> bool {
+        self.units.iter().any(|o| o.id != i && o.kind == Kind::Veh && o.path.last().map_or(o.pos, |e| *e).distance(p) < r)
+    }
+
+    /// Which way a halted squad looks: at what it is shooting at, else at the
+    /// fire coming in, else where it was told to face, else the way it came.
+    fn watch_dir(&self, i: usize) -> f32 {
+        let u = &self.units[i];
+        let ordered = u.face_to.map(|f| ang_of(f - u.pos)).unwrap_or(u.facing);
+        if u.kind != Kind::Inf {
+            return ordered;
+        }
+        let t = self.time;
+        let si = u.side.idx();
+        let fighting = !matches!(u.state, UState::Cowering | UState::Routing);
+        if let Some(e) = u.tgt.filter(|&e| fighting && self.units[e].alive && self.seen[si][e]) {
+            return ang_of(self.units[e].pos - u.pos);
+        }
+        let fire = u.threats.iter().map(|th| (th.p, th.w * 0.5f32.powf((t - th.t) / 15.0))).filter(|f| f.1 > 0.5).max_by(|a, b| a.1.total_cmp(&b.1));
+        match fire {
+            Some((p, _)) if p.distance(u.pos) > 1.0 => ang_of(p - u.pos),
+            _ => ordered,
+        }
     }
 
     // ================================================================ infantry
@@ -994,8 +1285,11 @@ impl World {
         {
             let u = &mut self.units[i];
             let frac = active as f32 / u.soldiers.len() as f32;
-            let rate = 4.0 + cover_here * 8.0 + if aura { 4.0 } else { 0.0 };
-            u.supp = (u.supp - rate * dt).max(0.0);
+            // Fear fades fastest when it is greatest, so fire that keeps coming
+            // holds men down in proportion to its weight: a lone rifle squad
+            // worries them, one machine gun pins them, several make them cower.
+            let quick = 1.0 + cover_here + if aura { 0.5 } else { 0.0 };
+            u.supp = (u.supp - (u.supp / SUPP_FADE + 0.5) * quick * dt).max(0.0);
             if u.supp < 25.0 {
                 let cap = u.base_morale * (0.55 + 0.45 * frac);
                 if u.morale < cap {
@@ -1022,7 +1316,7 @@ impl World {
                 }
             }
         }
-        self.update_state(i);
+        self.update_state(i, cover_here);
         if self.units[i].state == UState::Surrendered {
             self.units[i].moving = false;
             return;
@@ -1039,57 +1333,109 @@ impl World {
         self.check_surrender(i);
     }
 
-    fn update_state(&mut self, i: usize) {
+    fn update_state(&mut self, i: usize, cover_here: f32) {
         let t = self.time;
         let u = &mut self.units[i];
         if matches!(u.state, UState::Surrendered | UState::Destroyed) {
             return;
         }
         let stress = u.supp + (100.0 - u.morale) * 0.45;
+        // Only shaken men break. Steady ones go to ground under any weight of
+        // fire, and stay a squad.
+        let breaks = u.morale < 12.0 || (stress > 100.0 && u.morale < 50.0);
         if u.state == UState::Routing {
+            if !u.broken {
+                if breaks {
+                    u.broken = true;
+                    u.rout_t = t;
+                    u.rout_leg_t = t;
+                    let n = u.name();
+                    let side = u.side;
+                    self.msg(format!("{n} is routing!"), Some(side), Some(side.other()));
+                } else if (u.path.is_empty() && !u.path_pending) || t - u.rout_t > 60.0 {
+                    // in cover, or with nowhere better to go: the squad is in hand again
+                    u.path.clear();
+                    u.path_i = 0;
+                    u.state = FIRE_STATES[STRESS.iter().rposition(|&s| stress > s).unwrap_or(0)];
+                    u.state_t = t;
+                    u.ordeal = 0.0;
+                    u.fallback_next = t + 10.0;
+                    u.order = Order::none();
+                    u.settled = false;
+                    u.ai.hold_until = u.ai.hold_until.max(t + REORGANISE);
+                }
+                return;
+            }
             if t - u.rout_t > 20.0 && stress < 42.0 && u.morale > 22.0 {
                 u.state = UState::Ready;
+                u.broken = false;
+                u.state_t = t;
                 u.morale += 8.0;
                 u.order = Order::none();
                 u.path.clear();
                 u.settled = false;
+                u.ai.hold_until = u.ai.hold_until.max(t + REORGANISE);
                 let n = u.name();
                 let side = u.side;
                 self.msg(format!("{n} has rallied."), Some(side), Some(side));
-            } else if u.path.is_empty() && !u.path_pending && u.path_i == 0 {
+            } else if u.path.is_empty() && !u.path_pending && t - u.rout_leg_t > 5.0 && u.supp > 45.0 {
+                // gone to ground, but still being shot at: keep going
+                u.rout_leg_t = t;
                 u.path_pending = true;
                 self.path_q.push_back(i);
             }
             return;
         }
-        // steady troops cower under a storm of fire; only shaken ones break
-        let new = if u.morale < 12.0 || (stress > 100.0 && u.morale < 50.0) || stress > 125.0 {
-            UState::Routing
-        } else if stress > 100.0 {
-            UState::Cowering
-        } else if stress > 82.0 {
-            UState::Cowering
-        } else if stress > 60.0 {
-            UState::Pinned
-        } else if stress > 34.0 {
-            UState::Suppressed
-        } else if u.moving {
-            UState::Moving
-        } else {
-            UState::Ready
-        };
-        if new == UState::Routing {
-            u.rout_t = t;
-            u.order = Order { kind: OrderKind::Fast, at: u.pos, unit: None };
-            u.path.clear();
-            u.path_i = 0;
-            u.path_pending = true;
-            let n = u.name();
-            let side = u.side;
-            self.path_q.push_back(i);
-            self.msg(format!("{n} is routing!"), Some(side), Some(side.other()));
+        let cur = fire_level(u.state);
+        let lvl = settle_level(cur, stress, t, &mut u.state_t);
+        // how long, and under what weight of fire, the men have lain helpless
+        u.ordeal = if lvl == 3 { u.ordeal + DT * (1.0 + (HEAVY - 1.0) * ((stress - 100.0) / 25.0).clamp(0.0, 1.0)) } else { 0.0 };
+        // Nobody lies helpless under fire for ever. A squad that can do nothing
+        // but hug the ground pulls back to the nearest cover out of the enemy's
+        // sight: soon if it is caught in the open or the fire is overwhelming,
+        // only after a long hammering if it is dug in. Gun crews stay with the piece.
+        let patience = FALL_BACK_OPEN + (FALL_BACK_DUG_IN - FALL_BACK_OPEN) * (cover_here / 0.75).min(1.0);
+        let falls_back = u.kind != Kind::Gun && u.ordeal > patience && t >= u.fallback_next;
+        if falls_back && !breaks && self.rally_point(i).is_none() {
+            // nowhere better to go: stay down, and think again in a while
+            let u = &mut self.units[i];
+            u.fallback_next = t + 10.0;
+            u.state = FIRE_STATES[lvl];
+            return;
         }
-        self.units[i].state = new;
+        let u = &mut self.units[i];
+        if breaks || falls_back {
+            self.run_for_it(i, breaks);
+            return;
+        }
+        if lvl != 1 {
+            u.gone_to_ground = lvl >= 2;
+        }
+        u.state = match lvl {
+            0 if u.moving => UState::Moving,
+            l => FIRE_STATES[l],
+        };
+    }
+
+    /// The unit leaves where it is for the nearest safe ground: broken and in
+    /// flight, or (`broken` false) falling back as a squad.
+    fn run_for_it(&mut self, i: usize, broken: bool) {
+        let t = self.time;
+        let u = &mut self.units[i];
+        u.state = UState::Routing;
+        u.broken = broken;
+        u.rout_t = t;
+        u.rout_leg_t = t;
+        u.ordeal = 0.0;
+        u.gone_to_ground = false;
+        u.order = Order { kind: OrderKind::Fast, at: u.pos, unit: None };
+        u.path.clear();
+        u.path_i = 0;
+        u.path_pending = true;
+        let n = u.name();
+        let side = u.side;
+        self.path_q.push_back(i);
+        self.msg(if broken { format!("{n} is routing!") } else { format!("{n} is falling back.") }, Some(side), Some(side.other()));
     }
 
     fn check_surrender(&mut self, i: usize) {
@@ -1143,7 +1489,7 @@ impl World {
             if self.map.t[k].info().inf <= 0.0 {
                 continue;
             }
-            let sc = self.map.cover[k] + self.map.conceal[k] * 0.3 - p.distance(pos) * 0.01;
+            let sc = self.map.cover[k] + self.map.conceal[k] * 0.3 - p.distance(pos) * 0.01 - if self.crowded(i, p, 9.0) { 0.4 } else { 0.0 };
             if self.map.cover[k] >= (cover_here + 0.2).max(0.45) && best.map_or(true, |b| sc > b.1) {
                 best = Some((self.map.center(k), sc));
             }
@@ -1165,6 +1511,7 @@ impl World {
             UState::Routing => true,
             UState::Cowering => false,
             UState::Pinned => u.order.kind == OrderKind::Sneak,
+            UState::Suppressed => !u.gone_to_ground || u.order.kind == OrderKind::Sneak,
             _ => true,
         };
         if !can || !(u.order.kind.is_move() || routing) || u.path_pending || u.path_i >= u.path.len() {
@@ -1233,17 +1580,24 @@ impl World {
             }
         }
         u.settled = false;
+        // remember the ground we came over (not the flight itself)
+        if !routing && u.trail.last().map_or(true, |l| l.distance(u.pos) >= TRAIL_STEP) {
+            if u.trail.len() >= TRAIL_MAX {
+                u.trail.remove(0);
+            }
+            u.trail.push(u.pos);
+        }
     }
 
     /// Spread soldiers into the best cover around the unit position.
     pub fn settle(&mut self, i: usize, teleport: bool) {
+        let face = self.watch_dir(i);
         let World { units, map, .. } = self;
         let u = &mut units[i];
         let n = u.soldiers.iter().filter(|s| s.active()).count();
         if n == 0 {
             return;
         }
-        let face = u.face_to.map(|f| ang_of(f - u.pos)).unwrap_or(u.facing);
         let fd = dir(face);
         let mut cands: Vec<(Vec2, f32)> = Vec::new();
         let rad: f32 = if u.kind == Kind::Gun || u.kind == Kind::Mortar { 4.0 } else { 9.0 };
@@ -1290,7 +1644,9 @@ impl World {
             if !s.active() {
                 continue;
             }
-            let mut slot = chosen[k];
+            // each man takes the nearest place left, so nobody crosses the squad
+            let near = (0..chosen.len()).min_by(|&a, &b| chosen[a].distance(s.pos).total_cmp(&chosen[b].distance(s.pos))).unwrap();
+            let mut slot = chosen.swap_remove(near);
             if u.kind == Kind::Gun || u.kind == Kind::Mortar {
                 let a = face + PI + (k as f32 - (n as f32 - 1.0) * 0.5) * 0.55;
                 slot = u.pos + dir(a) * if u.kind == Kind::Gun { 2.6 } else { 1.6 };
@@ -1308,19 +1664,19 @@ impl World {
         if !self.units[i].moving && !self.units[i].settled {
             self.settle(i, false);
         }
+        let face = self.watch_dir(i);
         let World { units, map, .. } = self;
         let u = &mut units[i];
         let moving = u.moving;
         let fd = dir(u.facing);
         let perp = vec2(-fd.y, fd.x);
-        let tgt_pos = u.tgt.or(u.tgt_veh).map(|_| ());
-        let _ = tgt_pos;
         let base_speed = if moving { (u.speed_now * 1.3).max(1.0) } else { 1.6 };
         let pinned = matches!(u.state, UState::Pinned | UState::Cowering);
+        // nobody walks upright through fire: men under fire move at a stoop
+        let stooped = u.state == UState::Suppressed;
         let sneaking = u.order.kind == OrderKind::Sneak && moving;
         let mut k = 0;
         let pos = u.pos;
-        let face = u.face_to.map(|f| ang_of(f - pos)).unwrap_or(u.facing);
         for s in u.soldiers.iter_mut() {
             if !s.active() {
                 continue;
@@ -1335,10 +1691,22 @@ impl World {
                 }
                 s.slot = slot;
             }
-            let d = s.slot - s.pos;
+            let mut d = s.slot - s.pos;
+            let mut pace = base_speed;
+            let ahead = -d.dot(fd);
+            if moving && ahead > 0.5 {
+                // The squad has turned about and this man is already in front:
+                // he does not run back to his place in the file, he goes on
+                // slowly until the others come up.
+                let on = s.pos + fd * 1.5;
+                if map.inside(on) && map.t[map.idxc(on)].info().inf > 0.0 {
+                    d = fd * 1.5 + perp * d.dot(perp).clamp(-0.7, 0.7);
+                    pace *= if ahead > 12.0 { 0.25 } else { 0.55 };
+                }
+            }
             let dl = d.length();
             if dl > 0.05 {
-                let st = (base_speed * dt).min(dl);
+                let st = (pace * dt).min(dl);
                 s.pos += d / dl * st;
                 if dl > 0.3 {
                     s.facing = ang_of(d);
@@ -1348,7 +1716,7 @@ impl World {
             }
             s.posture = if pinned || sneaking {
                 Posture::Prone
-            } else if moving || dl > 0.6 {
+            } else if (moving || dl > 0.6) && !stooped {
                 Posture::Stand
             } else {
                 Posture::Crouch
@@ -1474,17 +1842,9 @@ impl World {
         }
         let u = &self.units[i];
         // order constraints
-        if u.order.kind == OrderKind::Ambush {
-            let near = u.tgt.map_or(false, |t| self.units[t].pos.distance(u.pos) < 60.0) || u.tgt_veh.map_or(false, |t| self.units[t].pos.distance(u.pos) < u.at_range.min(150.0));
-            if !near && u.supp < 20.0 {
-                return;
-            }
-            let at = u.order.at;
-            let u = &mut self.units[i];
-            u.order = Order { kind: OrderKind::Defend, at, unit: None };
-            let n = u.name();
-            let side = u.side;
-            self.msg(format!("{n} springs its ambush!"), Some(side), None);
+        let (tg, tv) = (u.tgt, u.tgt_veh);
+        if self.hold_fire(i, tg, tv, 20.0) {
+            return;
         }
         let u = &self.units[i];
         if u.order.kind == OrderKind::Sneak && u.moving && u.supp < 15.0 {
@@ -1699,8 +2059,8 @@ impl World {
         }
         let act = self.units[j].active_count().max(1) as f32;
         let near = if r < 60.0 { 1.3 } else { 1.0 };
-        let sup = w.supp * rounds as f32 * (1.0 - cover * 0.4) * near / (1.0 + 0.12 * act);
-        self.add_supp(j, sup);
+        let sup = w.supp * rounds as f32 * (1.0 - cover * 0.4) * near * supp_falloff(w, r) / (1.0 + 0.12 * act);
+        self.add_supp_from(j, sup, spos);
         // effects
         let heavy = matches!(w.class, WClass::Lmg | WClass::Hmg);
         let end = if hit_any { tpos } else { tpos + self.rng.disc(1.5 + r * 0.02) };
@@ -1765,8 +2125,8 @@ impl World {
             }
             let d = e.pos.distance(p);
             if d < 12.0 {
-                let sup = w.supp * rounds as f32 * 0.6 * (1.0 - d / 12.0);
-                self.add_supp(j, sup);
+                let sup = w.supp * rounds as f32 * 0.6 * (1.0 - d / 12.0) * supp_falloff(w, r);
+                self.add_supp_from(j, sup, spos);
                 if let Some(k) = self.near_soldier(j, p, 6.0) {
                     let ti = self.map.idxc(self.units[j].soldiers[k].pos);
                     let pc = w.acc * SA_ACC / (1.0 + (r / w.eff).powi(2)) * 0.25 * mods * (1.0 - self.map.cover[ti]) * rounds as f32;
@@ -1794,6 +2154,107 @@ impl World {
     pub fn add_supp(&mut self, j: usize, amt: f32) {
         let u = &mut self.units[j];
         u.supp = (u.supp + amt * u.exp.supp()).min(120.0);
+    }
+
+    /// Is this unit holding its fire (an ambush, or a defender's fire discipline)?
+    pub fn holding_fire(&self, i: usize) -> bool {
+        let u = &self.units[i];
+        u.order.kind == OrderKind::Ambush || (u.ai.open_at.is_some() && !u.ai.sprung)
+    }
+
+    /// Ranges at which a unit holding its fire opens up on infantry and on vehicles.
+    fn open_ranges(&self, i: usize) -> (f32, f32) {
+        let u = &self.units[i];
+        if let Some(r) = u.ai.open_at.filter(|_| !u.ai.sprung) {
+            return r;
+        }
+        match u.kind {
+            Kind::Veh => (120.0, 350.0),
+            Kind::Gun => (120.0, 300.0),
+            _ => (60.0, u.at_range.min(150.0)),
+        }
+    }
+
+    /// A unit holding its fire checks whether to open up. Returns true while it holds.
+    fn hold_fire(&mut self, i: usize, tgt: Option<usize>, tgt_veh: Option<usize>, supp_limit: f32) -> bool {
+        if !self.holding_fire(i) {
+            return false;
+        }
+        let (ri, rv) = self.open_ranges(i);
+        let pos = self.units[i].pos;
+        let disciplined = self.units[i].ai.open_at.is_some() && self.units[i].order.kind != OrderKind::Ambush;
+        // defenders let the attack come on: nobody gives his position away to
+        // men still on their start line, unless they are right on top of him
+        let close = |t: Option<usize>, r: f32| {
+            t.map_or(false, |t| {
+                let e = &self.units[t];
+                let d = e.pos.distance(pos);
+                d < r && (d < 60.0 || !disciplined || !self.scen.in_zone(e.side, e.pos))
+            })
+        };
+        let in_range = close(tgt, ri) || close(tgt_veh, rv);
+        if !in_range && self.units[i].supp < supp_limit {
+            return true;
+        }
+        self.open_fire(i, true);
+        false
+    }
+
+    /// Break fire discipline; neighbours holding their fire open up with it.
+    fn open_fire(&mut self, i: usize, announce: bool) {
+        let (pos, side) = (self.units[i].pos, self.units[i].side);
+        let u = &mut self.units[i];
+        u.ai.sprung = true;
+        let ambush = u.order.kind == OrderKind::Ambush;
+        if ambush {
+            u.order = Order { kind: OrderKind::Defend, at: u.order.at, unit: None };
+        }
+        if announce {
+            let n = self.units[i].name();
+            self.msg(if ambush { format!("{n} springs its ambush!") } else { format!("{n} opens fire!") }, Some(side), None);
+        }
+        // the computer's disciplined line opens up together; a player's
+        // ambushes stay his to spring
+        let near: Vec<usize> = (0..self.units.len())
+            .filter(|&j| {
+                let o = &self.units[j];
+                j != i && o.alive && o.side == side && o.pos.distance(pos) < 120.0 && o.ai.open_at.is_some() && !o.ai.sprung
+            })
+            .collect();
+        for j in near {
+            self.open_fire(j, false);
+        }
+    }
+
+    /// Is the fight already on near `p` (a friendly unit there has opened fire)?
+    pub fn fight_near(&self, side: Side, p: Vec2, r: f32) -> bool {
+        self.units.iter().any(|u| u.side == side && u.alive && u.ai.sprung && u.kind != Kind::Mortar && u.pos.distance(p) < r)
+    }
+
+    /// Suppression that the men can place: they remember where it came from.
+    pub fn add_supp_from(&mut self, j: usize, amt: f32, from: Vec2) {
+        self.add_supp(j, amt);
+        self.note_threat(j, amt, from);
+    }
+
+    fn note_threat(&mut self, j: usize, amt: f32, from: Vec2) {
+        let t = self.time;
+        let u = &mut self.units[j];
+        if u.kind == Kind::Veh || amt <= 0.0 {
+            return;
+        }
+        u.threats.retain(|th| t - th.t < 45.0);
+        if let Some(th) = u.threats.iter_mut().find(|th| th.p.distance(from) < 15.0) {
+            th.w = th.w * 0.5f32.powf((t - th.t) / 15.0) + amt;
+            th.p = th.p.lerp(from, 0.3);
+            th.t = t;
+        } else {
+            if u.threats.len() >= 8 {
+                let k = (0..u.threats.len()).min_by(|&a, &b| u.threats[a].t.total_cmp(&u.threats[b].t)).unwrap();
+                u.threats.swap_remove(k);
+            }
+            u.threats.push(Threat { p: from, w: amt, t });
+        }
     }
 
     pub fn hit_soldier(&mut self, j: usize, k: usize, lethal: f32, shooter: Option<usize>, ssi: Option<usize>) {
@@ -1968,7 +2429,7 @@ impl World {
                     self.hit_soldier(t, k, 0.8, Some(i), Some(si));
                 }
             }
-            self.add_supp(t, 60.0);
+            self.add_supp_from(t, 60.0, spos);
             self.units[t].morale -= 8.0;
             self.decals.push(Decal::Scorch(tp, 4.0));
         }
@@ -1998,6 +2459,8 @@ impl World {
             self.units[i].mortar.as_mut().unwrap().cool = cool;
             return;
         }
+        // an ambush, or a defender's mortar that only fires into a fight already begun
+        let holding = self.holding_fire(i) || self.units[i].ai.open_at.is_some();
         let smoke_mode = order.kind == OrderKind::Smoke && m_smoke > 0 && m_smoke_left > 0;
         let aim: Option<Vec2> = if smoke_mode {
             Some(order.at)
@@ -2015,6 +2478,9 @@ impl World {
                 }
                 let d = e.pos.distance(pos);
                 if d < def.min || d > def.range {
+                    continue;
+                }
+                if holding && !self.fight_near(side, e.pos, 150.0) {
                     continue;
                 }
                 let mut sc = 1.0 / (d + 100.0);
@@ -2082,6 +2548,12 @@ impl World {
         if g.dead || crew < 2 || matches!(u.state, UState::Cowering | UState::Routing) || u.moving {
             return;
         }
+        let (tg, tv) = (u.tgt, u.tgt_veh);
+        if self.hold_fire(i, tg, tv, 20.0) {
+            return;
+        }
+        let u = &self.units[i];
+        let Some(g) = u.gun.as_ref() else { return };
         let pos = u.pos;
         let gun = g.gun;
         let heavy_mount = g.def.id == "flak36";
@@ -2324,15 +2796,9 @@ impl World {
         let pos = u.pos;
         let casemate = v.def.tt <= 0.0;
         let main_tgt = if v.apr > 0 && u.tgt_veh.is_some() { u.tgt_veh } else if v.her > 0 { u.tgt.or(u.tgt_veh) } else { u.tgt_veh };
-        let ambush_hold = u.order.kind == OrderKind::Ambush
-            && !main_tgt.map_or(false, |t| self.units[t].pos.distance(pos) < if self.units[t].kind == Kind::Veh { 350.0 } else { 120.0 })
-            && u.supp < 15.0;
-        if ambush_hold {
+        let (tg, tv) = (u.tgt, u.tgt_veh);
+        if self.hold_fire(i, tg, tv, 15.0) {
             return;
-        }
-        if u.order.kind == OrderKind::Ambush {
-            let at = u.order.at;
-            self.units[i].order = Order { kind: OrderKind::Defend, at, unit: None };
         }
         let u = &self.units[i];
         let v = u.veh.as_ref().unwrap();
@@ -2442,7 +2908,7 @@ impl World {
             }
         }
         let act = self.units[j].active_count().max(1) as f32;
-        self.add_supp(j, w.supp * rounds as f32 * (1.0 - cover * 0.4) / (1.0 + 0.12 * act));
+        self.add_supp_from(j, w.supp * rounds as f32 * (1.0 - cover * 0.4) * supp_falloff(w, r) / (1.0 + 0.12 * act), from);
         let end = tpos + self.rng.disc(1.0 + r * 0.01);
         self.fx.push(Fx { k: FxK::Tracer { a: from, b: end, heavy: false }, age: 0.0, life: 0.3 });
         self.sounds.push((Snd::Mg, from));
@@ -2453,9 +2919,10 @@ impl World {
         let u = &self.units[i];
         let v = u.veh.as_ref().unwrap();
         let def = v.def;
-        let has_path = u.order.kind.is_move() && !u.path_pending && u.path_i < u.path.len() && !v.immobile && v.shaken <= 0.0 && u.state != UState::Cowering;
+        let has_path = u.order.kind.is_move() && !u.path_pending && u.path_i < u.path.len() && !v.immobile && v.shaken <= 0.0 && (u.state != UState::Cowering || u.order.kind == OrderKind::Reverse); // a badly frightened crew will still back out
         let pos = u.pos;
         let mut vmax = 0.0;
+        let mut blocker = None;
         let mut desired = v.hull;
         let reverse = u.order.kind == OrderKind::Reverse;
         if has_path {
@@ -2510,6 +2977,9 @@ impl World {
                 let gap = (def.len + ov.def.len) * 0.45;
                 if dd < gap + 4.0 && rel.dot(fwd) > 0.0 && rel.normalize_or_zero().dot(fwd) > 0.6 {
                     vmax = vmax.min(if ov.dead { 0.6 } else { 0.0 });
+                    if !ov.dead {
+                        blocker = Some((j, gap + 4.0));
+                    }
                 }
             }
         }
@@ -2542,7 +3012,14 @@ impl World {
         // stuck detection
         if has_path && v.speed.abs() < 0.2 {
             v.stuck += dt;
-            if v.stuck > 12.0 {
+            let waited = v.stuck;
+            // a friend is in the way: let him drive on, else go round him
+            if let Some((j, room)) = blocker.filter(|b| waited > if self.units[b.0].moving { 6.0 } else { 2.5 }) {
+                self.units[i].veh.as_mut().unwrap().stuck = 0.0;
+                self.go_round(i, j, room);
+            } else if waited > 12.0 {
+                let u = &mut self.units[i];
+                let v = u.veh.as_mut().unwrap();
                 v.stuck = 0.0;
                 u.path_pending = true;
                 self.path_q.push_back(i);
@@ -2574,6 +3051,59 @@ impl World {
         }
     }
 
+    /// Vehicle `i` finds friend `j` standing in its road. If `j` has the very
+    /// spot it was making for, it stops short; else it takes a way round.
+    fn go_round(&mut self, i: usize, j: usize, room: f32) {
+        let u = &self.units[i];
+        let pos = u.pos;
+        let left = u.path.len() - u.path_i;
+        let tgt = u.path[u.path_i];
+        let tried = u.veh.as_ref().unwrap().detours;
+        // his spot is ours, or there is no way past: stop here
+        if (left == 1 && self.units[j].pos.distance(tgt) < room) || tried >= 5 {
+            let u = &mut self.units[i];
+            u.order = Order::none();
+            u.path.clear();
+            u.path_i = 0;
+            return;
+        }
+        let ahead = ang_of(tgt - pos);
+        let len = u.veh.as_ref().unwrap().def.len;
+        let clear = |q: Vec2| {
+            (1..=4).all(|n| {
+                let p = pos.lerp(q, n as f32 / 4.0);
+                self.map.inside(p) && self.map.veh_ok[self.map.idxc(p)]
+            }) && self.units.iter().all(|o| {
+                let Some(ov) = o.veh.as_ref().filter(|_| o.id != i) else { return true };
+                let gap = (len + ov.def.len) * 0.45 + 1.0;
+                // clear of the others, or at least getting away from them
+                (1..=4).all(|n| {
+                    let d = o.pos.distance(pos.lerp(q, n as f32 / 4.0));
+                    d > gap || d > o.pos.distance(pos)
+                })
+            })
+        };
+        let mut way = None;
+        for a in [60.0f32, -60.0, 85.0, -85.0, 120.0, -120.0, 170.0] {
+            let q = pos + dir(ahead + a * DEG) * 14.0;
+            if clear(q) {
+                way = Some(q);
+                break;
+            }
+        }
+        // a friend who is staying put is planned round; one on the move is sidestepped
+        let parked = !self.units[j].order.kind.is_move();
+        let u = &mut self.units[i];
+        u.veh.as_mut().unwrap().detours = tried + 1;
+        match way {
+            Some(q) if left < 6 && !(parked && tried % 2 == 0) => u.path.insert(u.path_i, q),
+            _ => {
+                u.path_pending = true;
+                self.path_q.push_back(i);
+            }
+        }
+    }
+
     /// Resolve an armour hit. `pen` mm at the target.
     #[allow(clippy::too_many_arguments)]
     pub fn hit_vehicle(&mut self, j: usize, pen: f32, from: Vec2, deck: bool, fire: bool, heavy: bool, top: bool, by: Option<usize>, src: &str) {
@@ -2592,6 +3122,14 @@ impl World {
             return;
         }
         let pos = self.units[j].pos;
+        if from.distance(pos) > 15.0 {
+            // the crew know where that came from, and act on it at once
+            let t = self.time;
+            let u = &mut self.units[j];
+            u.veh.as_mut().unwrap().hit_from = Some((from, t));
+            u.ai.next = u.ai.next.min(t + 1.0);
+        }
+        let v = self.units[j].veh.as_ref().unwrap();
         let rel = ang_diff(v.hull, ang_of(from - pos)).abs();
         let arm = v.def.arm;
         let (face, a, theta) = if top {
@@ -2811,7 +3349,8 @@ impl World {
                 }
             }
             if d0 < he.r * 3.0 {
-                self.add_supp(j, 40.0 * (1.0 - d0 / (he.r * 3.0)));
+                let src = by.filter(|&b| matches!(self.units[b].kind, Kind::Veh | Kind::Gun) && self.units[b].pos.distance(p) < 900.0).map_or(p, |b| self.units[b].pos);
+                self.add_supp_from(j, 40.0 * (1.0 - d0 / (he.r * 3.0)), src);
             }
             if self.units[j].kind == Kind::Gun && d0 < 2.0 + he.r * 0.12 && he.r >= 9.0 && self.rng.chance(0.4) {
                 self.gun_destroyed(j, by);
@@ -2910,15 +3449,25 @@ impl World {
                         if s.posture == Posture::Prone {
                             c += 0.2;
                         }
-                        if e.kind == Kind::Gun {
-                            c = c * 0.9 + 0.1;
+                        let gun = e.gun.as_ref().map_or(false, |g| !g.dead);
+                        if gun && (t - e.last_fired < 5.0 || was) {
+                            // a quiet, dug-in gun is hard to pick out; firing, its flash
+                            // and dust show the gun itself at the 1.2 m it fires from,
+                            // and once found, men keep their eyes on it
+                            let c = self.map.conceal[self.map.idxc(e.pos)] * 0.9 + 0.1;
+                            (e.pos, 1.0, c, 300.0)
+                        } else {
+                            if gun {
+                                c = c * 0.9 + 0.1;
+                            }
+                            (s.pos, self.soldier_height(s).max(0.3), c, if gun { 300.0 } else { 230.0 })
                         }
-                        (s.pos, self.soldier_height(s).max(0.3), c, if e.kind == Kind::Gun { 300.0 } else { 230.0 })
                     }
                 };
+                let holding = e.order.kind == OrderKind::Ambush || (e.ai.open_at.is_some() && !e.ai.sprung);
                 match e.order.kind {
                     OrderKind::Sneak => conceal += 0.25,
-                    OrderKind::Ambush => conceal += 0.25,
+                    _ if holding => conceal += 0.25,
                     OrderKind::Defend => conceal += 0.1,
                     _ => {}
                 }
@@ -2990,16 +3539,17 @@ impl World {
                 continue;
             }
             let side = u.side;
-            let mut near = false;
+            let mut near = None;
             for (j, e) in self.units.iter().enumerate() {
                 if e.side != side && e.veh_alive() && self.seen[side.idx()][j] && e.pos.distance(u.pos) < 70.0 && !e.veh.as_ref().unwrap().def.open {
-                    near = true;
+                    near = Some(e.pos);
                     break;
                 }
             }
-            if near {
-                let amt = terror(u.exp) * 0.5 * if u.has_at() { 0.4 } else { 1.0 };
-                self.units[i].supp += amt;
+            if let Some(tank) = near {
+                let amt = terror(u.exp) * 1.25 * if u.has_at() { 0.4 } else { 1.0 };
+                self.units[i].supp = (self.units[i].supp + amt).min(120.0);
+                self.note_threat(i, amt, tank);
             }
         }
     }

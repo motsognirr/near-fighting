@@ -53,7 +53,12 @@ then press Enter to begin.
 ## Development
 
     cargo test --release -- --nocapture                    # AI vs AI on every map
-    NF_SEEDS=6 cargo test --release attacker_win -- --nocapture
+    NF_SEEDS=40 cargo test --release attacker_win -- --nocapture   # attacker win rate per map (NF_MAP=index for one map)
+    NF_ROUT=2 cargo test --release rout_behaviour -- --nocapture   # where broken squads run (NF_ROUT_DUMP=map index lists bad cases)
+    NF_FIRE=4 cargo test --release under_fire -- --nocapture       # what infantry does while shot at: states, flicker, facing, flights
+    NF_STORY=4 cargo test --release squad_story -- --nocapture     # one battle, squad by squad, every change of state (NF_SEED, NF_UNITS=17,19, NF_UNTIL=300)
+    NF_REAL=4 cargo test --release realism -- --nocapture          # tanks, bailed-out crews, single men, spent squads: share of unrealistic moments
+    NF_STUCK=4 cargo test --release stuck_vehicles -- --nocapture  # vehicles that have a route but get nowhere (prints nothing when all is well)
     NF_PREVIEW_DIR=/some/dir cargo test --release bake_previews   # terrain PPMs
 
 Source layout: `sim.rs` (combat model), `ai.rs`, `maps.rs` (the battles), `terrain.rs`,
