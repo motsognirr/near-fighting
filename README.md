@@ -23,14 +23,16 @@ Win/loss records are kept in `~/.local/share/near-fighting/records.txt`.
 
 | Input | Action |
 |---|---|
-| Left click / drag | Select / box-select (Shift adds) |
+| Left click / drag | Select the nearest unit, or click its label / box-select (Shift adds) |
+| E / Q, wheel, Page Up / Down | Zoom in / out (tap or hold) |
+| Z | Close-up of the selected unit, and back |
 | Right click | Move; on a seen enemy: fire at it |
 | Shift / Ctrl + right click | Move fast / sneak |
 | M F C T K D A R | Move, Fast, Sneak, Fire, Smoke, Defend, Ambush, Reverse (then click) |
 | X or S | Stop |
 | L (hold) | Line of sight and range to the cursor |
 | Tab, G | Cycle units, centre on the selection |
-| Arrows, screen edge, middle-drag, wheel | Camera |
+| Arrows, screen edge, middle-drag | Scroll |
 | Space, + / − | Pause, speed 1–4× |
 | H, F1, Esc, F11 | Labels, help, menu, fullscreen |
 

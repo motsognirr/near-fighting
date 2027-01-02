@@ -13,6 +13,14 @@ const BOT: f32 = 224.0;
 const ROSTER_W: f32 = 250.0;
 const CARD_H: f32 = 36.0;
 const MAX_STEPS: usize = 8;
+const MAX_ZOOM: f32 = 14.0;
+/// zoom of the Z key's close-up
+const CLOSE_ZOOM: f32 = 9.0;
+/// how near a click must be, in pixels: orders on an enemy stay precise, selecting is forgiving
+const AIM_PX: f32 = 8.0;
+const SELECT_PX: f32 = 32.0;
+/// mouse travel that turns a click into a box
+const DRAG_PX: f32 = 10.0;
 
 // palette
 fn c_bg() -> Color {
@@ -61,6 +69,14 @@ pub struct Game {
     cam: Cam,
     selected: Vec<usize>,
     drag: Option<Vec2>,
+    /// own unit under the cursor when the button went down
+    press: Option<usize>,
+    /// zoom being glided to, and the screen point that stays put
+    zoom_goal: Option<(f32, Vec2)>,
+    /// ground the glide ends centred on, for the close-up of a unit
+    zoom_focus: Option<Vec2>,
+    /// zoom to return to from the close-up
+    wide_zoom: f32,
     pan: Option<Vec2>,
     labels: bool,
     speed: u32,
@@ -102,6 +118,10 @@ impl Game {
             cam: Cam { pos: Vec2::ZERO, zoom: 2.0, vp: Rect::new(0.0, TOP, 1920.0, 1080.0 - TOP - BOT) },
             selected: Vec::new(),
             drag: None,
+            press: None,
+            zoom_goal: None,
+            zoom_focus: None,
+            wide_zoom: 3.0,
             pan: None,
             labels: true,
             speed: 1,
@@ -416,6 +436,11 @@ impl Game {
         self.world = Some(w);
         self.art = Some(art);
         self.selected.clear();
+        self.drag = None;
+        self.press = None;
+        self.zoom_goal = None;
+        self.zoom_focus = None;
+        self.wide_zoom = 3.0;
         self.pending = None;
         self.support_sel = None;
         self.menu = false;
@@ -478,14 +503,27 @@ impl Game {
         }
 
         let mouse: Vec2 = mouse_position().into();
-        let hover = if self.cam.vp.contains(mouse) && !self.over_ui(mouse) { unit_at(&w, &self.cam, self.cam.s2w(mouse), self.side, self.watch) } else { None };
+        let (me, watch) = (self.side, self.watch);
+        let shown = |j: usize| w.units[j].alive && visible_to(&w, me, j, watch);
+        let all = self.labels && self.cam.zoom >= 1.6;
+        let mut tags = Vec::new();
+        lay_tags(&w, &self.cam, me, self.font.as_ref(), (0..w.units.len()).filter(|j| shown(*j) && (all || self.selected.contains(j))), &mut tags);
+        let (mut own, mut foe) = (None, None);
+        if self.cam.vp.contains(mouse) && !self.over_ui(mouse) {
+            foe = unit_at(&w, &self.cam, &tags, mouse, AIM_PX, |j| shown(j) && (watch || w.units[j].side != me));
+            if !watch && self.pending.is_none() && self.support_sel.is_none() {
+                own = unit_at(&w, &self.cam, &tags, mouse, SELECT_PX, |j| shown(j) && w.units[j].side == me);
+            }
+        }
+        let hover: Vec<usize> = own.into_iter().chain(foe).collect();
+        lay_tags(&w, &self.cam, me, self.font.as_ref(), hover.iter().copied(), &mut tags);
 
-        let opts = DrawOpts { player: self.side, selected: &self.selected, hover, labels: self.labels, font: self.font.as_ref(), t: self.t, reveal_all: self.watch };
+        let opts = DrawOpts { player: me, selected: &self.selected, hover: &hover, tags: &tags, font: self.font.as_ref(), t: self.t, reveal_all: watch };
         draw_world(&w, &art, &self.cam, &opts);
-        self.overlays(&w, hover);
+        self.overlays(&w, foe);
         self.hud(&mut w, &art);
         if !self.clicked && !self.menu {
-            self.mouse(&mut w, hover);
+            self.mouse(&mut w, own, foe);
         }
         if self.help {
             self.help_overlay();
@@ -635,13 +673,72 @@ impl Game {
         // wheel zoom around the cursor
         let wheel = mouse_wheel().1;
         if wheel != 0.0 && self.cam.vp.contains(m) && !self.over_ui(m) {
-            let before = self.cam.s2w(m);
-            let min_z = (self.cam.vp.w / w.map.wm).min(self.cam.vp.h / w.map.hm) * 0.95;
-            self.cam.zoom = (self.cam.zoom * if wheel > 0.0 { 1.18 } else { 1.0 / 1.18 }).clamp(min_z, 14.0);
-            let after = self.cam.s2w(m);
-            self.cam.pos += before - after;
+            self.zoom_goal = None;
+            self.zoom_focus = None;
+            self.zoom_at(w, self.cam.zoom * if wheel > 0.0 { 1.18 } else { 1.0 / 1.18 }, m);
         }
+        self.zoom_keys(w, m, dt);
         self.cam.clamp_to(w.map.wm, w.map.hm);
+    }
+
+    /// Change the zoom, keeping the ground under screen point `at` in place
+    fn zoom_at(&mut self, w: &World, zoom: f32, at: Vec2) {
+        let before = self.cam.s2w(at);
+        self.cam.zoom = zoom.clamp(self.min_zoom(w), MAX_ZOOM);
+        self.cam.pos += before - self.cam.s2w(at);
+    }
+
+    fn min_zoom(&self, w: &World) -> f32 {
+        (self.cam.vp.w / w.map.wm).min(self.cam.vp.h / w.map.hm) * 0.95
+    }
+
+    /// E / Q zoom in and out (tap for a step, hold to keep going), Z jumps to a close-up and back
+    fn zoom_keys(&mut self, w: &World, m: Vec2, dt: f32) {
+        let vp = self.cam.vp;
+        let mid = vec2(vp.x + vp.w * 0.5, vp.y + vp.h * 0.5);
+        let at = if vp.contains(m) && !self.over_ui(m) { m } else { mid };
+        let mut f = 1.0;
+        for (keys, sign) in [([KeyCode::E, KeyCode::PageUp], 1.0f32), ([KeyCode::Q, KeyCode::PageDown], -1.0)] {
+            if keys.iter().any(|&k| is_key_pressed(k)) {
+                f *= 1.3f32.powf(sign);
+            }
+            if keys.iter().any(|&k| is_key_down(k)) {
+                f *= (sign * 1.6 * dt).exp();
+            }
+        }
+        if f != 1.0 {
+            self.zoom_focus = None;
+            let from = self.zoom_goal.map_or(self.cam.zoom, |g| g.0);
+            self.zoom_goal = Some(((from * f).clamp(self.min_zoom(w), MAX_ZOOM), at));
+        }
+        if is_key_pressed(KeyCode::Z) {
+            let now = self.zoom_goal.map_or(self.cam.zoom, |g| g.0);
+            let wide = now < CLOSE_ZOOM * 0.8;
+            let away = self.selected.first().is_some_and(|&i| !vp.contains(self.cam.w2s(w.units[i].pos)));
+            if wide || away {
+                if wide {
+                    self.wide_zoom = now;
+                }
+                // the map edge holds the camera back while zoomed out, so aim at the unit all the way in
+                self.zoom_focus = self.selected.first().map(|&i| w.units[i].pos);
+                self.zoom_goal = Some((CLOSE_ZOOM, if self.zoom_focus.is_some() { mid } else { at }));
+            } else {
+                self.zoom_focus = None;
+                self.zoom_goal = Some((self.wide_zoom.max(self.min_zoom(w)), mid));
+            }
+        }
+        if let Some((goal, at)) = self.zoom_goal {
+            let z = self.cam.zoom * (goal / self.cam.zoom).powf(1.0 - (-14.0 * dt).exp());
+            let done = (z / goal - 1.0).abs() < 0.004;
+            self.zoom_at(w, if done { goal } else { z }, at);
+            if let Some(p) = self.zoom_focus {
+                self.cam.pos = p;
+            }
+            if done {
+                self.zoom_goal = None;
+                self.zoom_focus = None;
+            }
+        }
     }
 
     fn formation_targets(&self, w: &World, at: Vec2) -> Vec<(usize, Vec2)> {
@@ -676,7 +773,7 @@ impl Game {
         }
     }
 
-    fn mouse(&mut self, w: &mut World, hover: Option<usize>) {
+    fn mouse(&mut self, w: &mut World, own: Option<usize>, foe: Option<usize>) {
         let m: Vec2 = mouse_position().into();
         let wp = self.cam.s2w(m);
         let in_view = self.cam.vp.contains(m) && !self.over_ui(m);
@@ -693,11 +790,10 @@ impl Game {
                 return;
             }
             if let Some(kind) = self.pending {
-                let tgt = hover.filter(|&j| w.units[j].side != me);
                 if w.phase == Phase::Deploy && kind.is_move() {
                     self.redeploy(w, wp);
                 } else {
-                    self.issue(w, kind, wp, tgt);
+                    self.issue(w, kind, wp, foe);
                 }
                 if !shift {
                     self.pending = None;
@@ -705,13 +801,14 @@ impl Game {
                 return;
             }
             self.drag = Some(m);
+            self.press = own;
         }
         if let Some(start) = self.drag {
             if !is_mouse_button_down(MouseButton::Left) {
                 self.drag = None;
-                if start.distance(m) < 6.0 {
-                    // click select
-                    match hover.filter(|&j| w.units[j].side == me && !self.watch) {
+                if start.distance(m) < DRAG_PX {
+                    // click select: the unit that was under the cursor at the press, it may have moved since
+                    match self.press.filter(|&j| w.units[j].alive) {
                         Some(j) => {
                             if shift {
                                 if let Some(k) = self.selected.iter().position(|&x| x == j) {
@@ -736,7 +833,7 @@ impl Game {
                         self.selected.clear();
                     }
                     for (i, u) in w.units.iter().enumerate() {
-                        if u.side == me && u.alive && r.contains(u.pos) && !self.selected.contains(&i) {
+                        if u.side == me && u.alive && in_box(u, r) && !self.selected.contains(&i) {
                             self.selected.push(i);
                         }
                     }
@@ -753,14 +850,10 @@ impl Game {
                 return;
             }
             if w.phase == Phase::Deploy {
-                if let Some(j) = hover.filter(|&j| w.units[j].side == me) {
-                    let _ = j;
-                } else {
-                    self.redeploy(w, wp);
-                }
+                self.redeploy(w, wp);
                 return;
             }
-            if let Some(j) = hover.filter(|&j| w.units[j].side != me) {
+            if let Some(j) = foe {
                 self.issue(w, OrderKind::Fire, w.units[j].pos, Some(j));
                 return;
             }
@@ -791,7 +884,7 @@ impl Game {
 
     // ---------------------------------------------------------------- overlays in world space
 
-    fn overlays(&mut self, w: &World, hover: Option<usize>) {
+    fn overlays(&mut self, w: &World, foe: Option<usize>) {
         let cam = &self.cam;
         let me = self.side;
         // deployment zone
@@ -857,7 +950,7 @@ impl Game {
         }
         // LOS / range line from the selection to the cursor
         let m: Vec2 = mouse_position().into();
-        let show_los = !self.selected.is_empty() && (self.pending.is_some() || is_key_down(KeyCode::L) || hover.map_or(false, |j| w.units[j].side != me));
+        let show_los = !self.selected.is_empty() && (self.pending.is_some() || is_key_down(KeyCode::L) || foe.is_some());
         if show_los && cam.vp.contains(m) && !self.over_ui(m) {
             let u = &w.units[self.selected[0]];
             let from = u.pos;
@@ -896,7 +989,7 @@ impl Game {
         }
         // drag box
         if let Some(start) = self.drag {
-            if start.distance(m) >= 6.0 {
+            if start.distance(m) >= DRAG_PX {
                 let (x, y) = (start.x.min(m.x), start.y.min(m.y));
                 draw_rectangle(x, y, (start.x - m.x).abs(), (start.y - m.y).abs(), Color::new(0.8, 0.9, 0.7, 0.08));
                 draw_rectangle_lines(x, y, (start.x - m.x).abs(), (start.y - m.y).abs(), 1.0, Color::new(0.8, 0.9, 0.7, 0.8));
@@ -1324,12 +1417,12 @@ impl Game {
 
     fn help_overlay(&mut self) {
         let (sw, sh) = (screen_width(), screen_height());
-        let r = Rect::new(sw * 0.5 - 380.0, sh * 0.5 - 330.0, 760.0, 620.0);
+        let r = Rect::new(sw * 0.5 - 380.0, sh * 0.5 - 340.0, 780.0, 680.0);
         draw_rectangle(r.x, r.y, r.w, r.h, c_bg());
         draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, c_accent());
         text("CONTROLS", r.x + 24.0, r.y + 38.0, 22, c_accent(), self.b());
         let rows = [
-            ("Left click / drag", "Select unit / box-select (Shift adds)"),
+            ("Left click / drag", "Select the nearest unit, or click its label / box-select (Shift adds)"),
             ("Right click", "Move to point · on a seen enemy: fire at it"),
             ("Shift / Ctrl + right click", "Move fast / sneak (crawl, stays concealed)"),
             ("M F C", "Move · Move fast · Sneak, then click"),
@@ -1339,7 +1432,9 @@ impl Game {
             ("X or S", "Stop and cancel orders"),
             ("L (hold)", "Line of sight & range from selected unit to cursor"),
             ("Tab / Shift+Tab, G", "Cycle units · centre on selection"),
-            ("Arrows, screen edge, middle drag", "Scroll · wheel zooms"),
+            ("E / Q, wheel", "Zoom in / out (tap or hold; also Page Up / Page Down)"),
+            ("Z", "Close-up of the selected unit, and back"),
+            ("Arrows, screen edge, middle drag", "Scroll"),
             ("Space, + / −", "Pause · game speed 1–4×"),
             ("H", "Toggle unit labels"),
             ("Esc", "Cancel command · pause menu"),
@@ -1532,32 +1627,37 @@ fn has_smoke(u: &Unit) -> bool {
     u.mortar.as_ref().map_or(false, |m| m.smoke > 0) || u.soldiers.iter().any(|s| s.active() && s.smoke > 0)
 }
 
-/// Unit under the cursor (prefers vehicles, then the closest soldier)
-fn unit_at(w: &World, cam: &Cam, p: Vec2, me: Side, reveal: bool) -> Option<usize> {
-    let pick_r = (8.0 / cam.zoom).max(1.0);
-    let mut best: Option<(usize, f32)> = None;
-    for (j, u) in w.units.iter().enumerate() {
-        if !u.alive || !visible_to(w, me, j, reveal) {
-            continue;
-        }
-        let d = if let Some(v) = &u.veh {
+/// Unit at screen point `m` among those `want` accepts: its label, else the nearest within `reach` pixels
+fn unit_at(w: &World, cam: &Cam, tags: &[Tag], m: Vec2, reach: f32, want: impl Fn(usize) -> bool) -> Option<usize> {
+    if let Some(t) = tags.iter().rev().find(|t| t.r.contains(m) && want(t.unit)) {
+        return Some(t.unit);
+    }
+    let p = cam.s2w(m);
+    let reach = (reach / cam.zoom).max(1.0);
+    let dist = |u: &Unit| {
+        if let Some(v) = &u.veh {
+            // distance to the hull as drawn, zero inside it
+            let k = cam.piece_zoom() / cam.zoom * 0.5;
             let local = p - u.pos;
             let f = dir(v.hull);
-            let along = local.dot(f).abs();
-            let across = local.dot(vec2(-f.y, f.x)).abs();
-            if along <= v.def.len * 0.5 + pick_r * 0.5 && across <= v.def.wid * 0.5 + pick_r * 0.5 { 0.0 } else { f32::MAX }
-        } else {
-            let mut d = u.soldiers.iter().filter(|s| s.active()).map(|s| s.pos.distance(p)).fold(f32::MAX, f32::min);
-            if u.gun.is_some() || u.mortar.is_some() {
-                d = d.min(u.pos.distance(p));
-            }
-            if d <= pick_r { d } else { f32::MAX }
-        };
-        if d < f32::MAX && best.map_or(true, |(_, bd)| d < bd) {
-            best = Some((j, d));
+            let along = (local.dot(f).abs() - v.def.len * k).max(0.0);
+            let across = (local.dot(vec2(-f.y, f.x)).abs() - v.def.wid * k).max(0.0);
+            return vec2(along, across).length();
         }
-    }
-    best.map(|b| b.0)
+        let men = u.soldiers.iter().filter(|s| s.active()).map(|s| s.pos.distance(p)).fold(f32::MAX, f32::min);
+        if u.gun.is_some() || u.mortar.is_some() { men.min(u.pos.distance(p)) } else { men }
+    };
+    (0..w.units.len())
+        .filter(|&j| want(j))
+        .map(|j| (j, dist(&w.units[j])))
+        .filter(|&(_, d)| d <= reach)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(j, _)| j)
+}
+
+/// A selection box takes a unit if it catches its centre or any one man
+fn in_box(u: &Unit, r: Rect) -> bool {
+    r.contains(u.pos) || u.soldiers.iter().any(|s| s.active() && r.contains(s.pos))
 }
 
 fn records_path() -> Option<std::path::PathBuf> {

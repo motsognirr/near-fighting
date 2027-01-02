@@ -634,6 +634,17 @@ impl Cam {
     }
 }
 
+impl Cam {
+    /// Scale vehicles and guns are drawn at, px/m: true to the map close in, larger than life zoomed out
+    pub fn piece_zoom(&self) -> f32 {
+        self.zoom.max(3.6 + 0.35 * self.zoom)
+    }
+    /// Radius of a soldier's figure in pixels, likewise
+    fn man_radius(&self) -> f32 {
+        (0.46 * self.zoom).max(3.6 + 0.1 * self.zoom)
+    }
+}
+
 fn quad(c: Vec2, len: f32, wid: f32, ang: f32, col: Color) {
     let f = dir(ang) * len * 0.5;
     let s = dir(ang + PI / 2.0) * wid * 0.5;
@@ -658,11 +669,25 @@ fn camo_rgb(v: &VehDef, season: Season) -> Rgb {
 pub struct DrawOpts<'a> {
     pub player: Side,
     pub selected: &'a [usize],
-    pub hover: Option<usize>,
-    pub labels: bool,
+    /// units under the cursor: the one a left click selects, the one a right click fires at
+    pub hover: &'a [usize],
+    pub tags: &'a [Tag],
     pub font: Option<&'a Font>,
     pub t: f32,
     pub reveal_all: bool,
+}
+
+impl DrawOpts<'_> {
+    /// Strength of the white edge round a unit's figures
+    fn highlight(&self, j: usize) -> f32 {
+        if self.selected.contains(&j) {
+            0.75
+        } else if self.hover.contains(&j) {
+            0.4
+        } else {
+            0.0
+        }
+    }
 }
 
 pub fn visible_to(w: &World, side: Side, j: usize, reveal: bool) -> bool {
@@ -707,7 +732,7 @@ pub fn draw_world(w: &World, art: &Art, cam: &Cam, o: &DrawOpts) {
     // units: wrecks first, then guns/infantry, then vehicles
     for (j, u) in w.units.iter().enumerate() {
         if u.kind == Kind::Veh && !u.alive && (u.side == o.player || w.last_seen[o.player.idx()][j].is_some() || o.reveal_all) {
-            draw_vehicle(w, cam, u, o, false);
+            draw_vehicle(w, cam, u, o, 0.0);
         }
     }
     for (j, u) in w.units.iter().enumerate() {
@@ -720,7 +745,7 @@ pub fn draw_world(w: &World, art: &Art, cam: &Cam, o: &DrawOpts) {
         if !u.alive || u.kind != Kind::Veh || !visible_to(w, o.player, j, o.reveal_all) {
             continue;
         }
-        draw_vehicle(w, cam, u, o, o.selected.contains(&j));
+        draw_vehicle(w, cam, u, o, o.highlight(j));
     }
     // last known positions of enemies out of sight
     for (j, u) in w.units.iter().enumerate() {
@@ -740,24 +765,58 @@ pub fn draw_world(w: &World, art: &Art, cam: &Cam, o: &DrawOpts) {
     }
     draw_fx(w, cam, o);
     // unit tags
-    for (j, u) in w.units.iter().enumerate() {
-        if !u.alive || !visible_to(w, o.player, j, o.reveal_all) {
-            continue;
-        }
-        let sel = o.selected.contains(&j) || o.hover == Some(j);
-        if !((o.labels && z >= 1.6) || sel) {
-            continue;
-        }
-        let c = cam.w2s(u.pos);
+    for tag in o.tags {
+        let u = &w.units[tag.unit];
+        let sel = o.selected.contains(&tag.unit);
+        let hov = o.hover.contains(&tag.unit);
         let own = u.side == o.player;
-        let txt = if own { u.name() } else { u.type_name.to_string() };
-        let st = state_color(u);
-        let y = c.y - if u.kind == Kind::Veh { u.veh.as_ref().unwrap().def.len * 0.5 * z + 12.0 } else { 14.0f32.max(z * 3.0) };
-        let tw = measure(&txt, o.font, 13);
-        let bx = c.x - tw * 0.5 - 6.0;
-        draw_rectangle(bx, y - 13.0, tw + 12.0, 17.0, Color::new(0.08, 0.09, 0.08, if sel { 0.85 } else { 0.6 }));
-        draw_rectangle(bx, y - 13.0, 3.0, 17.0, if own { st } else { side_color(u.side) });
-        text(&txt, bx + 7.0, y, 13, if own { WHITE } else { Color::from_rgba(255, 190, 180, 255) }, o.font);
+        let b = tag.r;
+        if tag.moved {
+            let c = cam.w2s(u.pos);
+            draw_line(c.x, b.y + b.h, c.x, c.y, 1.0, Color::new(1.0, 1.0, 1.0, 0.35));
+        }
+        draw_rectangle(b.x, b.y, b.w, b.h, Color::new(0.08, 0.09, 0.08, if sel || hov { 0.9 } else { 0.65 }));
+        draw_rectangle(b.x, b.y, 4.0, b.h, if own { state_color(u) } else { side_color(u.side) });
+        if sel || hov {
+            draw_rectangle_lines(b.x, b.y, b.w, b.h, 2.0, Color::new(1.0, 1.0, 1.0, if sel { 0.9 } else { 0.5 }));
+        }
+        text(&tag.txt, b.x + 9.0, b.y + 15.0, TAG_FONT, if own { WHITE } else { Color::from_rgba(255, 190, 180, 255) }, o.font);
+    }
+}
+
+const TAG_FONT: u16 = 15;
+
+/// A unit's name label on screen. Labels can be clicked in place of the unit.
+pub struct Tag {
+    pub unit: usize,
+    pub r: Rect,
+    txt: String,
+    /// pushed up from its usual place to clear another label
+    moved: bool,
+}
+
+/// Lay out the labels of `units`, stacking those that would cover each other.
+pub fn lay_tags(w: &World, cam: &Cam, player: Side, font: Option<&Font>, units: impl Iterator<Item = usize>, tags: &mut Vec<Tag>) {
+    for j in units {
+        let u = &w.units[j];
+        let c = cam.w2s(u.pos);
+        if !cam.vp.contains(c) || tags.iter().any(|t| t.unit == j) {
+            continue;
+        }
+        let txt = if u.side == player { u.name() } else { u.type_name.to_string() };
+        let up = match &u.veh {
+            Some(v) => v.def.len * 0.5 * cam.piece_zoom() + 12.0,
+            None => 14.0f32.max(cam.zoom * 3.0),
+        };
+        let bw = measure(&txt, font, TAG_FONT) + 16.0;
+        let mut r = Rect::new(c.x - bw * 0.5, c.y - up - 16.0, bw, 20.0);
+        let mut moved = false;
+        for _ in 0..8 {
+            let Some(hit) = tags.iter().find(|t| t.r.overlaps(&r)) else { break };
+            r.y = hit.r.y - r.h - 1.0;
+            moved = true;
+        }
+        tags.push(Tag { unit: j, r, txt, moved });
     }
 }
 
@@ -775,8 +834,8 @@ pub fn state_color(u: &Unit) -> Color {
 }
 
 fn draw_infantry(w: &World, cam: &Cam, j: usize, u: &Unit, o: &DrawOpts) {
-    let z = cam.zoom;
-    let sel = o.selected.contains(&j);
+    let z = cam.piece_zoom();
+    let hl = o.highlight(j);
     let season = w.map.season;
     let body = rgb(uniform_rgb(u.side, season), 1.0);
     let helmet = match (u.side, season) {
@@ -815,15 +874,15 @@ fn draw_infantry(w: &World, cam: &Cam, j: usize, u: &Unit, o: &DrawOpts) {
         let tip = c + dir(u.facing) * (0.8 * z).max(3.0);
         draw_line(c.x, c.y, tip.x, tip.y, (0.15 * z).max(1.5), Color::from_rgba(40, 40, 38, 255));
     }
-    let r = (0.46 * z).max(3.0);
+    let r = cam.man_radius();
     for s in &u.soldiers {
         if !s.active() {
             continue;
         }
         let c = cam.w2s(s.pos);
         let f = dir(s.facing);
-        if sel {
-            draw_circle(c.x, c.y, r + 2.5, Color::new(1.0, 1.0, 1.0, 0.75));
+        if hl > 0.0 {
+            draw_circle(c.x, c.y, r + 2.5, Color::new(1.0, 1.0, 1.0, hl));
         }
         draw_circle(c.x + 1.0, c.y + 1.0, r, Color::new(0.0, 0.0, 0.0, 0.3));
         match s.posture {
@@ -860,8 +919,8 @@ fn draw_infantry(w: &World, cam: &Cam, j: usize, u: &Unit, o: &DrawOpts) {
     }
 }
 
-fn draw_vehicle(w: &World, cam: &Cam, u: &Unit, o: &DrawOpts, sel: bool) {
-    let z = cam.zoom;
+fn draw_vehicle(w: &World, cam: &Cam, u: &Unit, o: &DrawOpts, hl: f32) {
+    let z = cam.piece_zoom();
     let v = u.veh.as_ref().unwrap();
     let d = v.def;
     let c = cam.w2s(u.pos);
@@ -873,8 +932,8 @@ fn draw_vehicle(w: &World, cam: &Cam, u: &Unit, o: &DrawOpts, sel: bool) {
         base = mul(base, if v.brewed { 0.3 } else { 0.55 });
     }
     let hull = v.hull;
-    if sel {
-        quad(c, len + 6.0, wid + 6.0, hull, Color::new(1.0, 1.0, 1.0, 0.6));
+    if hl > 0.0 {
+        quad(c, len + 6.0, wid + 6.0, hull, Color::new(1.0, 1.0, 1.0, hl));
     }
     quad(c + vec2(0.8, 0.8) * z.max(2.0), len, wid, hull, Color::new(0.0, 0.0, 0.0, 0.32));
     // tracks
